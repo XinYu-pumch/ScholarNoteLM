@@ -35,6 +35,8 @@ def project_dir(root, project):
     if not re.fullmatch('[A-Za-z0-9_-]{1,100}',project):raise ValueError('项目标识无效')
     cfg=config(root)
     if project in cfg.get('deletedProjects',{}):raise ValueError('项目已删除，请刷新项目列表')
+    if project in cfg.get('detachedProjects',[]) and project not in cfg['projects']:
+        raise ValueError('此项目属于之前的工作目录，请刷新项目列表')
     base=Path(cfg['workspace']);folder=folder_name(cfg['projects'].get(project,default_name(project)));dest=base/folder
     if base.is_symlink() or dest.is_symlink():raise ValueError('工作目录和项目目录不能是符号链接')
     if dest.resolve().parent!=base.resolve():raise ValueError('项目路径超出工作目录')
@@ -65,6 +67,7 @@ def file_lock(path, shared=False):
 
 def initialize(root):
     cfg=config(root)
+    cfg=finish_workspace_reset(root,cfg)
     if not cfg.get('migrated'):
         # The pre-workspace layout is not a portable workspace.
         if (root/'data/projects').exists():raise ValueError('检测到旧版项目目录 data/projects，当前版本不再支持自动迁移')
@@ -145,24 +148,39 @@ def bootstrap(root):
     legacy = (root/'data/prototype/state.json').exists() or (base.is_dir() and any(base.glob('*/project.json')))
     if not saved.exists() and not legacy:
         return {'state':'required','workspace':''}
-    if not base.is_dir():
+    if not base.is_dir() or any(not (base/folder_name(folder)/'project.json').is_file() for folder in cfg['projects'].values()):
         return {'state':'unavailable','workspace':str(base)}
     return {'state':'ready','workspace':str(base)}
 
 
-def select_workspace(root, value):
+def finish_workspace_reset(root,cfg):
+    """Complete an explicitly requested catalog reset after a crash or failed write."""
+    if 'workspaceReset' in cfg:
+        atomic(root/'data/prototype/state.json',cfg['workspaceReset'])
+        cfg={k:v for k,v in cfg.items() if k!='workspaceReset'}
+        atomic(root/'config/storage.json',cfg)
+    return cfg
+
+
+def select_workspace(root, value, *, start_fresh=False, previous_workspace=None):
     current = bootstrap(root)
     if current['state'] == 'ready':
         raise ValueError('工作目录已配置，请在设置中更换位置并迁移')
     path = Path(value).expanduser()
     if not path.is_absolute():raise ValueError('工作目录必须是绝对路径')
+    if path.is_symlink():raise ValueError('请选择真实文件夹，不支持符号链接')
     path = path.resolve()
     for name in ['data','config','cache','runtimes','services','apps','models','backups','dist','node_modules','.git']:
         reserved = (root/name).resolve()
         if path == root.resolve() or path == reserved or path.is_relative_to(reserved):
             raise ValueError('请选择应用资源目录以外的工作目录')
     cfg = config(root)
-    if current['state'] == 'unavailable':
+    if start_fresh:
+        if current['state']!='unavailable' or previous_workspace!=cfg['workspace']:
+            raise ValueError('工作目录状态已变化，请重试后重新确认')
+        if path.exists() and (not path.is_dir() or any(p.name!='.DS_Store' for p in path.iterdir())):
+            raise ValueError('重新开始请选择空文件夹；找回旧项目请使用“连接目录”')
+    elif current['state'] == 'unavailable':
         # Reconnect an existing moved/offline workspace, never create empty replacements.
         for pid, folder in cfg['projects'].items():
             project = path/folder/'project.json'
@@ -173,12 +191,29 @@ def select_workspace(root, value):
     try:
         with probe.open('x') as stream:stream.write('')
     finally:probe.unlink(missing_ok=True)
+    if start_fresh:
+        state_file=root/'data/prototype/state.json'
+        raw_state=state_file.read_text(encoding='utf-8') if state_file.exists() else None
+        try:state=json.loads(raw_state) if raw_state is not None else {}
+        except ValueError:state={}
+        if not isinstance(state,dict):state={}
+        initial={'version':1,'active':'','projects':[],'theme':'light'}
+        for key,allowed in [('theme',('light','dark')),('uiLanguage',('zh','en')),('defaultContentLanguage',('zh','en'))]:
+            if state.get(key) in allowed:initial[key]=state[key]
+        # Back up installation-local registration only, not shared model configuration.
+        atomic(root/'config/workspace-history'/(uuid.uuid4().hex+'.json'),{'storage':cfg,'state':raw_state})
+        previous=set(cfg['projects'])|set(cfg.get('detachedProjects',[]))
+        previous.update(p['id'] for p in (state.get('projects') if isinstance(state.get('projects'),list) else []) if isinstance(p,dict) and isinstance(p.get('id'),str))
+        cfg={**cfg,'projects':{},'detachedProjects':sorted(previous),'workspaceReset':initial}
     cfg.update(workspace=str(path),migrated=True,cleanupPending=False)
     atomic(root/'config/storage.json',cfg)
+    finish_workspace_reset(root,cfg)
     return bootstrap(root)
 
 
 def read_state(root):
+    pending=config(root).get('workspaceReset')
+    if pending is not None:return pending
     f=root/'data/prototype/state.json'
     if not f.exists():return None
     state=json.loads(f.read_text())
@@ -191,6 +226,7 @@ def read_state(root):
 def write_state(root,state):
     if state.get('version')!=1 or not isinstance(state.get('projects'),list):raise ValueError('项目状态格式无效')
     cfg=config(root)
+    if 'workspaceReset' in cfg:raise ValueError('正在切换工作目录，请重新打开应用后重试')
     ids=[p['id'] for p in state['projects']]
     if len(set(ids))!=len(ids) or (state.get('active') not in ids if ids else state.get('active')!=''):raise ValueError('当前项目无效')
     if any(pid not in cfg['projects'] or pid in cfg.get('deletedProjects',{}) for pid in ids):raise ValueError('项目列表已变更，请刷新后重试')

@@ -1704,5 +1704,13 @@
   "MiMo、Kimi K2.6、GLM 的思考文本通常随思考模式自动返回；此通用预设没有独立摘要开关。": "MiMo, Kimi K2.6 and GLM usually return thinking text automatically in thinking mode. This generic preset has no separate summary switch.",
   "同一强度字段不代表同一输出能力：Kimi 通常返回推理文本；OpenAI 和 Meta 外部 Chat Completions 不公开内部推理；Grok 按模型和接口而定。不能把 Responses 的摘要参数用于此通用预设。": "A shared effort field does not imply shared output capabilities: Kimi usually returns reasoning text; OpenAI and external Meta Chat Completions do not expose private reasoning; Grok depends on the model and endpoint. Responses summary parameters do not apply to this generic preset.",
   "请填写此预设支持的整数思考 token 预算": "Enter an integer thinking token budget within this preset’s range.",
-  "已接收正文 {p0} 字符 · 思考 {p1} 字符": "Received {p0} answer characters · {p1} thinking characters"
+  "已接收正文 {p0} 字符 · 思考 {p1} 字符": "Received {p0} answer characters · {p1} thinking characters",
+  "使用新工作目录": "Use a new folder",
+  "原工作目录或其中的项目已不可访问。找回旧项目请重试或连接完整目录；如果已删除旧项目，可选择空文件夹并使用新工作目录。": "The original folder or its projects are unavailable. Retry or reconnect the complete folder to recover them. If you deleted the old projects, select an empty folder to start fresh.",
+  "将在下面的空文件夹中重新开始，旧项目不再显示。模型与服务配置保留，不会删除磁盘上的文件。": "Start fresh in the empty folder below. Old projects will leave the project list. Model and service settings are kept, and no files on disk will be deleted.",
+  "确认重新开始": "Confirm fresh start",
+  "此项目属于之前的工作目录，请刷新项目列表": "This project belongs to the previous research folder. Refresh the project list.",
+  "工作目录状态已变化，请重试后重新确认": "The research folder has changed. Retry and confirm again.",
+  "重新开始请选择空文件夹；找回旧项目请使用“连接目录”": "Choose an empty folder to start fresh. To recover existing projects, use Reconnect folder.",
+  "正在切换工作目录，请重新打开应用后重试": "The research folder is being switched. Reopen the app and retry."
 }

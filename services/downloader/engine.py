@@ -1080,7 +1080,8 @@ def dispatch_rpc(action,a):
         op=action.removeprefix('storage.')
         if op=='bootstrap':return storage.bootstrap(ROOT)
         if op=='select':
-            with storage.file_lock(ROOT/'config/catalog.lock'):return storage.select_workspace(ROOT,a['path'])
+            with storage.file_lock(ROOT/'config/catalog.lock'):
+                return storage.select_workspace(ROOT,a['path'],start_fresh=a.get('startFresh') is True,previous_workspace=a.get('previousWorkspace'))
         if op=='initialize':
             with storage.file_lock(ROOT/'config/catalog.lock'):
                 cfg=storage.initialize(ROOT)

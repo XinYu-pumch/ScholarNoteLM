@@ -1037,6 +1037,7 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .workspace-setup-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 
 .workspace-setup p { text-align: left; max-width: none; }
+.workspace-reset-path { overflow-wrap: anywhere; color: var(--muted); }
 
 /* Provider list and editor own their scroll positions inside the settings frame. */
 .research-settings .settings-body:has(.model-settings-compact) { max-width:none; display:flex; flex-direction:column; overflow:hidden; padding-bottom:0; scrollbar-gutter:auto; }

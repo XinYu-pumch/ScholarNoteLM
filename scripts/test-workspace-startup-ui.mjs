@@ -39,11 +39,11 @@ try{
  await expect(page.getByLabel('Embedding API 地址')).toHaveValue('http://127.0.0.1:1/v1');
  await expect(page.getByLabel('检索模型名称',{exact:true})).toHaveValue('retained-embedding');
  await expect(page.getByLabel('Embedding API Key',{exact:true})).toHaveValue('');
- await expect(page.getByRole('button',{name:'将此配置用于当前项目'})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'仅保存配置',exact:true})).toBeVisible();
  await page.getByLabel('Embedding API Key',{exact:true}).fill('ui-fixture-key');
- await page.getByRole('button',{name:'保存配置',exact:true}).click();
+ await page.getByRole('button',{name:'仅保存配置',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'项目材料和索引已保留'})).toHaveCount(0);
- await expect(page.getByRole('button',{name:'将此配置用于当前项目'})).toBeEnabled();
+ await expect(page.getByRole('button',{name:'保存并用于当前项目',exact:true})).toBeEnabled();
  const embedding=JSON.parse(await readFile(path.join(testRoot,'config/embedding.json'),'utf8'));
  expect(embedding.profiles[0].id).not.toBe('removed-provider');
  expect(JSON.parse(await readFile(path.join(folder,'Old/metadata/embedding-model.json'),'utf8')).id).toBe('removed-provider');

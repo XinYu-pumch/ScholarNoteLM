@@ -1860,6 +1860,7 @@ pub fn project_dir(root: &Path, project: &str) -> R<std::path::PathBuf> {
     let file=root.join("config/storage.json");
     let cfg:Value=if file.exists(){serde_json::from_slice(&fs::read(file).map_err(err)?).map_err(err)?}else{json!({})};
     if cfg["deletedProjects"].get(project).is_some(){return Err("项目已删除，请刷新项目列表".into());}
+    if cfg["projects"].get(project).is_none() && cfg["detachedProjects"].as_array().is_some_and(|ids|ids.iter().any(|id|id.as_str()==Some(project))){return Err("此项目属于之前的工作目录，请刷新项目列表".into());}
     let fallback:String=project.chars().filter(|c|c.is_ascii_alphanumeric()).collect();
     let folder=cfg["projects"][project].as_str().unwrap_or(&fallback);
     if folder.is_empty() || folder.chars().count()>64 || !folder.chars().all(|c|c.is_ascii_alphanumeric() || c=='_' || ('㐀'..='䶿').contains(&c) || ('一'..='鿿').contains(&c)) { return Err("项目文件夹名只能包含中文、英文字母、数字和下划线，长度 1–64".into()); }
@@ -1972,7 +1973,7 @@ pub fn dispatch(root: &Path, request: Value) -> R<Value> {
     let a = &request["args"];
     let p = s(a, "project");
     if let Some(op)=action.strip_prefix("storage.") {
-        let already_migrated=fs::read(root.join("config/storage.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v|v["migrated"]==true && v["cleanupPending"]!=true);
+        let already_migrated=fs::read(root.join("config/storage.json")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v|v["migrated"]==true && v["cleanupPending"]!=true && v.get("workspaceReset").is_none());
         let _storage=storage_lock(root,op=="move" || op=="delete" || op=="select" || (op=="initialize" && !already_migrated))?;
         return download_rpc(root, &format!("storage.{op}"), if a.is_object(){a.clone()}else{json!({})});
     }
@@ -2571,6 +2572,18 @@ mod tests {
         p
     }
     use std::path::PathBuf;
+    #[test]
+    fn fresh_workspace_blocks_old_project_requests_until_registered_again() {
+        let root=temp();
+        let mut cfg=json!({"workspace":root.join("fresh"),"projects":{},"detachedProjects":["old"]});
+        write_file(&root.join("config/storage.json"), &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(dispatch(&root,json!({"action":"workspace","args":{"project":"old"}})).unwrap_err().contains("之前"));
+        assert!(!root.join("fresh/old").exists());
+        cfg["projects"]=json!({"old":"Restored"});
+        write_file(&root.join("config/storage.json"), &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(project_dir(&root,"old").unwrap(),root.join("fresh/Restored"));
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn bundled_jcr_activates_on_clean_install_and_preserves_user_selection() {
         let root = temp();

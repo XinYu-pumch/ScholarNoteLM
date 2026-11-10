@@ -131,4 +131,86 @@ class WorkspaceStartupTests(unittest.TestCase):
         with self.assertRaises(ValueError):storage.initialize(self.root)
         self.assertFalse(base.exists())
 
+    def missing_workspace(self):
+        original=Path(self.temp.name).resolve()/'missing'
+        cfg={'version':1,'workspace':str(original),'projects':{'old':'Old'},'migrated':True}
+        state={'version':1,'projects':[{'id':'old'}],'active':'old','theme':'dark','uiLanguage':'en','defaultContentLanguage':'en'}
+        storage.atomic(self.root/'config/storage.json',cfg)
+        storage.atomic(self.root/'data/prototype/state.json',state)
+        return original,cfg,state
+
+    def test_explicit_fresh_start_keeps_settings_and_backs_up_registration(self):
+        original,cfg,state=self.missing_workspace()
+        settings=self.root/'config/provider-fixture.json';settings.write_bytes(b'Preserved model settings')
+        target=Path(self.temp.name)/'New'
+        result=storage.select_workspace(self.root,str(target),start_fresh=True,previous_workspace=str(original))
+        self.assertEqual(result['state'],'ready');self.assertFalse(original.exists())
+        self.assertEqual(list(target.iterdir()),[])
+        self.assertEqual(storage.config(self.root)['projects'],{})
+        self.assertEqual(storage.read_state(self.root),{**state,'projects':[],'active':''})
+        self.assertEqual(settings.read_bytes(),b'Preserved model settings')
+        backup=json.loads(next((self.root/'config/workspace-history').glob('*.json')).read_text())
+        self.assertEqual(backup['storage'],cfg);self.assertEqual(json.loads(backup['state']),state)
+        storage.initialize(self.root)
+        with self.assertRaises(ValueError):storage.write_state(self.root,state)
+        with self.assertRaisesRegex(ValueError,'之前'):storage.project_dir(self.root,'old')
+
+    def test_recreated_empty_original_directory_still_offers_recovery(self):
+        original,_,_=self.missing_workspace();original.mkdir()
+        self.assertEqual(storage.bootstrap(self.root)['state'],'unavailable')
+        with self.assertRaisesRegex(ValueError,'缺少'):storage.select_workspace(self.root,str(original))
+        storage.select_workspace(self.root,str(original),start_fresh=True,previous_workspace=str(original))
+        self.assertEqual(storage.bootstrap(self.root)['state'],'ready')
+
+    def test_fresh_start_preserves_remaining_original_projects(self):
+        original,cfg,_=self.missing_workspace()
+        self.project(original,'Surviving','surviving')
+        storage.atomic(self.root/'config/storage.json',{**cfg,'projects':{**cfg['projects'],'surviving':'Surviving'}})
+        before={p.relative_to(original):p.read_bytes() for p in original.rglob('*') if p.is_file()}
+        storage.select_workspace(self.root,str(Path(self.temp.name)/'New'),start_fresh=True,previous_workspace=str(original))
+        self.assertEqual(before,{p.relative_to(original):p.read_bytes() for p in original.rglob('*') if p.is_file()})
+
+    def test_fresh_start_requires_empty_target_and_current_confirmation(self):
+        original,cfg,state=self.missing_workspace();target=Path(self.temp.name)/'Occupied';target.mkdir()
+        (target/'keep.txt').write_text('keep')
+        for path,previous in [(target,str(original)),(Path(self.temp.name)/'New','wrong'),(self.root/'models',str(original))]:
+            with self.assertRaises(ValueError):storage.select_workspace(self.root,str(path),start_fresh=True,previous_workspace=previous)
+        self.assertEqual(storage.config(self.root),cfg)
+        self.assertEqual(json.loads((self.root/'data/prototype/state.json').read_text()),state)
+        self.assertEqual((target/'keep.txt').read_text(),'keep')
+        self.assertFalse((self.root/'config/workspace-history').exists())
+
+    def test_interrupted_fresh_start_completes_without_resurrecting_old_projects(self):
+        original,_,_=self.missing_workspace();target=Path(self.temp.name)/'New';write=storage.atomic
+        def fail_state(path,data):
+            if path==self.root/'data/prototype/state.json':raise OSError('interrupted')
+            write(path,data)
+        with patch.object(storage,'atomic',side_effect=fail_state):
+            with self.assertRaises(OSError):storage.select_workspace(self.root,str(target),start_fresh=True,previous_workspace=str(original))
+        self.assertIn('workspaceReset',storage.config(self.root))
+        self.assertEqual(storage.read_state(self.root)['projects'],[])
+        storage.initialize(self.root)
+        self.assertNotIn('workspaceReset',storage.config(self.root))
+        self.assertEqual(storage.read_state(self.root)['active'],'')
+        self.assertFalse(original.exists());self.assertEqual(list(target.iterdir()),[])
+
+    def test_failed_reset_commit_leaves_original_registration_intact(self):
+        original,cfg,state=self.missing_workspace();write=storage.atomic
+        def fail_config(path,data):
+            if path==self.root/'config/storage.json':raise OSError('disk failure')
+            write(path,data)
+        with patch.object(storage,'atomic',side_effect=fail_config):
+            with self.assertRaises(OSError):storage.select_workspace(self.root,str(Path(self.temp.name)/'New'),start_fresh=True,previous_workspace=str(original))
+        self.assertEqual(storage.config(self.root),cfg)
+        self.assertEqual(json.loads((self.root/'data/prototype/state.json').read_text()),state)
+
+    def test_fresh_start_then_new_project_can_be_saved(self):
+        original,_,_=self.missing_workspace();target=Path(self.temp.name)/'New'
+        storage.select_workspace(self.root,str(target),start_fresh=True,previous_workspace=str(original))
+        data={'id':'new','name':'New','description':'','color':'purple','papers':[],'messages':[],'sections':[],'notes':{},'tasks':[]}
+        storage.register(self.root,{'project':'new','folder':'NewProject','data':data})
+        state=storage.read_state(self.root);storage.write_state(self.root,{**state,'active':'new','projects':[data]})
+        storage.initialize(self.root)
+        self.assertEqual(storage.read_state(self.root)['projects'],[data])
+
 if __name__=='__main__':unittest.main()
