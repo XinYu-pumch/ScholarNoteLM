@@ -1034,7 +1034,14 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .workspace-setup > img { width: var(--space-10); height: var(--space-10); }
 .workspace-setup h1 { font-size: var(--fs-title2); font-family: var(--font-display); font-weight: var(--fw-semibold); }
 .workspace-setup form { display: grid; gap: var(--space-4); }
-.workspace-setup-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.workspace-setup-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3) var(--space-6); }
+.workspace-setup-tools, .workspace-setup-destinations { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.workspace-setup-destinations { margin-inline-start: auto; justify-content: flex-end; }
+.workspace-setup-actions .button { min-height: var(--control-height-lg); }
+@media (max-width: 600px) {
+ .workspace-setup-tools, .workspace-setup-destinations { flex: 1 1 100%; }
+ .workspace-setup-actions .button { flex: 1; }
+}
 
 .workspace-setup p { text-align: left; max-width: none; }
 .workspace-reset-path { overflow-wrap: anywhere; color: var(--muted); }
