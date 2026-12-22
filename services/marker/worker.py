@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT=Path(os.environ.get('SCHOLARNOTELM_ROOT',Path(__file__).resolve().parents[2])).resolve()
 sys.path.insert(0,str(ROOT/'services/downloader'))
 sys.path.insert(0,str(ROOT/'services/marker/vendor'))
+from contextlib import contextmanager,ExitStack
 import engine as e
 import markdown_service as m
 import corpus_files as files
@@ -16,6 +17,22 @@ class ModelLoadError(RuntimeError):pass
 
 def published(text):
     return text.replace('](../assets/','](assets/').replace('src="../assets/','src="assets/').replace("src='../assets/","src='assets/")
+
+@contextmanager
+def model_lock(cancelled,waiting):
+    while True:
+        if cancelled():raise InterruptedError('转换已停止')
+        guard=storage.file_lock(ROOT/'data/locks/conversion-models.lock')
+        try:
+            guard.__enter__()
+            break
+        except ValueError:
+            waiting(True)
+            time.sleep(.25)
+    try:
+        waiting(False)
+        yield
+    finally:guard.__exit__(None,None,None)
 
 def run(project,job_id):
     e.PROJECT=project;base=files.base(e);job=m.read_job(e)
@@ -30,8 +47,11 @@ def run(project,job_id):
         e.write_json(m.job_path(e),snapshot);e.write_json(report/'report.json',snapshot)
         e.atomic(report/'report.txt','ScholarNoteLM 本地 Markdown 转换\n'+json.dumps(snapshot,ensure_ascii=False,indent=2))
     job.update(state='running',pid=os.getpid(),started=time.time());save()
+    def waiting(value):
+        if job.get('waitingForModel')!=value:
+            job.update(waitingForModel=value,state='queued' if value else 'running');save()
     try:
-        with storage.file_lock(ROOT/'data/locks/conversion-models.lock'), storage.file_lock(ROOT/'config/storage.lock',shared=True):
+        with model_lock(cancelled,waiting), storage.file_lock(ROOT/'config/storage.lock',shared=True), ExitStack() as services:
             os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',HF_HOME=str(ROOT/'cache/huggingface'),TORCH_HOME=str(ROOT/'cache/torch'),XDG_CACHE_HOME=str(ROOT/'cache'),SURYA_CACHE_DIR=str(ROOT/'models/marker'),PYTORCH_ENABLE_MPS_FALLBACK='1',TOKENIZERS_PARALLELISM='false',TQDM_DISABLE='1')
             if cfg['device']!='auto':os.environ['TORCH_DEVICE']=cfg['device']
             else:os.environ.pop('TORCH_DEVICE',None)
@@ -50,13 +70,14 @@ def run(project,job_id):
                         job['compute']=inference.selection;job['device']=inference.selection['device']
                         job['acceleratorFallbacks']=inference.fallbacks;save()
                     inference=InferenceClient(ROOT,selection,automatic=cfg['device']=='auto',on_change=compute_changed)
+                    services.callback(inference.close)
             # Enforce offline conversion even if a library tries a fallback download.
             original_connect=socket.socket.connect
             def offline(sock,address):
                 if sock.family in (socket.AF_INET,socket.AF_INET6):raise RuntimeError('本地转换禁止网络请求；请检查模型文件是否完整')
                 return original_connect(sock,address)
             socket.socket.connect=offline
-            for p in job['pmids']:
+            for p in m.papers(e,job,cancelled):
                 if cancelled():
                     job['state']='stopped';break
                 job.update(current=p,page=0,pages=0);save();started=time.monotonic();stage=report/'staging'/p;stage.mkdir(parents=True,exist_ok=True);worker_info={}
@@ -160,12 +181,12 @@ def run(project,job_id):
                     if isinstance(ex,ModelLoadError):raise
                 finally:
                     shutil.rmtree(stage,ignore_errors=True);gc.collect();save()
-            else:job['state']='done'
+            else:job['state']='stopped' if cancelled() else 'done'
+    except InterruptedError:job.update(state='stopped')
     except Exception as ex:
         job.update(state='failed',error=str(ex));traceback.print_exc()
     finally:
-        if inference is not None:inference.close()
-        job.update(current='',finished=time.time());save()
+        job.update(current='',waitingForModel=False,finished=time.time());save()
         if job['state']=='done' and job.get('indexAfter',False):
             try:
                 import vector_service

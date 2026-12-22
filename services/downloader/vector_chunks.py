@@ -54,6 +54,7 @@ def connect(e):
     c=managed_sqlite.connect(base(e)/'chunks.sqlite3',timeout=15);c.row_factory=sqlite3.Row
     c.executescript('''PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS documents(version TEXT PRIMARY KEY,pmid TEXT,text TEXT,meta TEXT);
+    CREATE INDEX IF NOT EXISTS documents_pmid ON documents(pmid);
     CREATE TABLE IF NOT EXISTS current_documents(pmid TEXT PRIMARY KEY,version TEXT,active INTEGER,meta TEXT);
     CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY,version TEXT,pmid TEXT,data TEXT);
     CREATE INDEX IF NOT EXISTS resources_version ON resources(version);
@@ -204,7 +205,9 @@ def sync_locked(e,pmids=None):
     with connect(e) as c:
         articles,xml_hash=xml_articles(e);jcr=jcr_index(e)
         if pmids is None:c.execute('UPDATE current_documents SET active=0')
-        else:c.executemany('UPDATE current_documents SET active=0 WHERE pmid=?',[(p,) for p in pmids])
+        else:
+            pmids=set(pmids)
+            c.executemany('UPDATE current_documents SET active=0 WHERE pmid=?',[(p,) for p in pmids])
         for p,article in articles.items():
             if pmids is not None and p not in pmids:continue
             text,src=source(e,p,article);version=digest([e.PROJECT,p,src['sourceKind'],digest(text),src['pdfSha256'],src['cleaningSignature'],SPLITTER,src['rebuildEpoch'],src.get('resourceFingerprint')])
@@ -242,6 +245,27 @@ def records_for(c,version,meta):
 def embedding_text(record):
     # Metadata locates evidence; it must not contribute to passage relevance.
     return record['text']
+
+def retire_abstract_vectors(c, profile, pmid, records):
+    """Release superseded inputs in the same transaction as full-text publication.
+
+    Keep historical source snapshots, other models and vectors still referenced
+    by the full text or another paper. A failed conversion must never reach here.
+    """
+    obsolete = {digest(row[0]) for row in c.execute("""
+        SELECT b.text FROM documents d JOIN chunks b ON b.version=d.version
+        WHERE d.pmid=? AND json_extract(d.meta,'$.sourceKind')='pubmed_abstract'
+        """, (pmid,))}
+    if not obsolete:
+        return
+    obsolete.difference_update(digest(embedding_text(record)) for record in records)
+    c.executemany('DELETE FROM embedding_owners WHERE profile=? AND input_hash=? AND pmid=?',
+                  [(profile, h, pmid) for h in obsolete])
+    c.executemany("""DELETE FROM embeddings WHERE profile=? AND input_hash=?
+        AND NOT EXISTS (SELECT 1 FROM embedding_owners
+        WHERE profile=embeddings.profile AND input_hash=embeddings.input_hash)""",
+                  [(profile, h) for h in obsolete])
+
 def input_signature(records):return digest([TEMPLATE,*[digest(embedding_text(r)) for r in records]])
 def inspect_documents(e,profile=''):
     """Read current dependency state without syncing chunks or creating an index.
@@ -273,12 +297,18 @@ def inspect_documents(e,profile=''):
             result.append({'pmid':p,'title':article['title'],'version':version,'sourceKind':src['sourceKind'],'chunks':count,'indexed':ready,'metadataReady':bool(ready and meta_row and meta_row[0]==metadata_signature(meta)),'state':state,'metadata':meta})
     return result
 
-def documents(e,profile='',pmid=None):
+def documents(e,profile='',pmid=None,*,pmids=None):
     if cleared(e):return []
     if not (files.base(e)/'pubmed/current.xml').is_file():return []
     with connect(e) as c:
         result=[]
-        for d in c.execute('SELECT * FROM current_documents WHERE active=1 AND (? IS NULL OR pmid=?) ORDER BY CAST(pmid AS INTEGER)',(pmid,pmid)).fetchall():
+        if pmid is not None:pmids=[pmid]
+        if pmids is None:
+            rows=c.execute('SELECT * FROM current_documents WHERE active=1 ORDER BY CAST(pmid AS INTEGER)').fetchall()
+        else:
+            rows=(c.execute('SELECT * FROM current_documents WHERE active=1 AND pmid=?',(p,)).fetchone() for p in sorted(set(pmids),key=int))
+        for d in rows:
+            if not d:continue
             m=json.loads(d['meta']);records=records_for(c,d['version'],m)
             indexed=c.execute('SELECT * FROM indexed WHERE profile=? AND pmid=?',(profile,d['pmid'])).fetchone()
             ready=bool(indexed and indexed['version']==d['version'] and indexed['input_hash']==input_signature(records))

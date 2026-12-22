@@ -34,6 +34,20 @@ class VectorTests(unittest.TestCase):
   v.rpc(e,'settings.save',{'baseUrl':'http://127.0.0.1:1234/v1','autoIndex':False})
   with patch.object(v,'start',side_effect=AssertionError('must not start')):
    self.assertEqual(v.rpc(e,'auto',{})['state'],'disabled')
+ def test_abstract_retirement_respects_shared_inputs_and_model_boundaries(self):
+  self.xml('unique abstract\n\nshared\n\nretained verbatim');c.sync(e)
+  with c.connect(e) as db:
+   for profile in ('active','other'):
+    for text in ('unique abstract','shared','retained verbatim'):
+     key=c.digest(text)
+     db.execute('INSERT INTO embeddings VALUES(?,?,1,?)',(profile,key,b'blob'))
+     db.execute('INSERT INTO embedding_owners VALUES(?,?,?)',(profile,key,'123'))
+   db.execute('INSERT INTO embedding_owners VALUES(?,?,?)',('active',c.digest('shared'),'456'))
+   c.retire_abstract_vectors(db,'active','123',[{'text':'retained verbatim'}])
+   self.assertEqual(db.execute("SELECT count(*) FROM embeddings WHERE profile='other'").fetchone()[0],3)
+   self.assertEqual({tuple(row) for row in db.execute("SELECT pmid,input_hash FROM embedding_owners WHERE profile='active'")},
+                    {('123',c.digest('retained verbatim')),('456',c.digest('shared'))})
+   self.assertEqual(db.execute("SELECT count(*) FROM embeddings WHERE profile='active'").fetchone()[0],2)
  def test_version_and_membership_invalidation_with_history(self):
   self.xml();c.sync(e);a=c.documents(e)[0];self.xml('Changed result. '*20);c.sync(e);b=c.documents(e)[0];self.assertNotEqual(a['version'],b['version'])
   with c.connect(e) as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM documents').fetchone()[0],2)

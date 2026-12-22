@@ -38,7 +38,9 @@ test('notification severity chooses accessible status and never marks failure as
   const source=await readFile(new URL('../apps/desktop/src/Notification.tsx',import.meta.url),'utf8');
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   const module={exports:{}};
-  new Function('require','module','exports',compiled)(createRequire(import.meta.url),module,module.exports);
+  const require=createRequire(import.meta.url);
+  // This isolated render has no browser locale. The Chinese locale uses keys verbatim.
+  new Function('require','module','exports',compiled)(id=>id==='./i18n'?{t:text=>text}:require(id),module,module.exports);
   const {Notification}=module.exports;
   for(const [tone,icon,role] of [['error','circle-alert','alert'],['warning','triangle-alert','status'],['info','info','status'],['success','check','status']]){
     const html=renderToStaticMarkup(Notification({notice:{message:'验收通知',tone},onClose:()=>{}}));

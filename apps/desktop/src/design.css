@@ -1094,3 +1094,35 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .pdf-request-settings>.pdf-setting-actions { margin-top:var(--space-4); }
 .download-settings :is(.pdf-zotero,.pdf-request-settings) input[readonly] { color:var(--muted); background:var(--bg); }
 @media(max-width:700px) { .download-settings .pdf-connection-card { grid-template-rows:none; } .pdf-connection-card .pdf-setting-actions { grid-row:auto; } }
+
+/* Shared date inputs and calendar, rendered inside the active dialog. */
+.date-range, .date-field label { display:grid; gap:var(--space-2); }
+.date-range { margin-block:var(--space-3); }
+.date-presets, .date-actions { display:flex; flex-wrap:wrap; gap:var(--space-2); }
+.date-actions { justify-content:space-between; border-top:1px solid var(--line); padding-top:var(--space-2); }
+.date-fields { display:grid; gap:var(--space-3); grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); }
+.date-field { position:relative; min-width:0; }
+.date-field > .icon-button { position:absolute; right:2px; bottom:1px; width:var(--control-height); height:var(--control-height); }
+.date-range .date-field input[type=text] { width:100%; padding-right:var(--space-10); font-variant-numeric:tabular-nums; }
+.date-error { color:var(--red); font-size:var(--fs-footnote); }
+.date-range .date-field input[aria-invalid=true], input[type=number][aria-invalid=true]:invalid { border-color:var(--red); }
+.date-calendar {
+ position:fixed; z-index:9990; width:min(316px,100vw - 16px); max-height:calc(100vh - 16px); overflow:auto;
+ display:grid; gap:var(--space-2); padding:var(--space-3); background:var(--surface-raised);
+ color:var(--text); border:1px solid var(--line); border-radius:var(--radius-lg); box-shadow:var(--shadow-md);
+ font-size:var(--fs-subhead); font-variant-numeric:tabular-nums;
+}
+.date-navigation { display:grid; grid-template-columns:auto auto minmax(0,1fr) minmax(0,1fr) auto auto; gap:var(--space-1); align-items:center; }
+.date-navigation .icon-button { width:var(--control-height-sm); }
+.date-navigation .app-select-trigger { gap:var(--space-1); padding-inline:var(--space-2); }
+.date-days { display:grid; grid-template-columns:repeat(7,1fr); text-align:center; gap:var(--space-1); }
+.date-days span { color:var(--muted); font-size:var(--fs-footnote); }
+.date-days button { border-radius:var(--radius-control); min-height:var(--control-height); color:var(--text); }
+.date-days button:hover { background:var(--hover); }
+.date-days button[aria-current=date] { color:var(--accent); font-weight:var(--fw-semibold); text-decoration:underline; }
+.date-days button[aria-pressed=true] { background:var(--accent); color:var(--on-accent); }
+.date-field input[type=text], .batch-filter-form input[type=number] {
+ min-width:0; min-height:var(--input-height); padding:var(--space-1) var(--space-2);
+ border:1px solid var(--control-border); border-radius:var(--radius-control); background:var(--surface);
+ color:var(--text); font-size:var(--fs-body);
+}

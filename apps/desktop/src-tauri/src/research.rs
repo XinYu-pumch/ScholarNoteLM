@@ -104,6 +104,7 @@ fn db_at(root: &Path, project: Option<&str>) -> R<Connection> {
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, query_id TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS articles(pmid TEXT PRIMARY KEY, data TEXT NOT NULL, xml TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS members(run_id TEXT NOT NULL, pmid TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL, xml TEXT NOT NULL, PRIMARY KEY(run_id,pmid));
+      CREATE TABLE IF NOT EXISTS published_queries(run_id TEXT PRIMARY KEY, filters TEXT NOT NULL, pmids TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS corpora(id TEXT PRIMARY KEY, project TEXT NOT NULL, created INTEGER NOT NULL, signature TEXT NOT NULL, manifest TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS query_project ON queries(project);
       CREATE INDEX IF NOT EXISTS corpus_project ON corpora(project,created);
@@ -147,7 +148,8 @@ fn query_filters(c: &Connection, id: &str) -> R<Value> {
 }
 fn validate_filters(v: &Value) -> R<()> {
     for k in ["start", "end"] {
-        if !s(v, k).is_empty() && chrono::NaiveDate::parse_from_str(s(v, k), "%Y-%m-%d").is_err() {
+        let date=s(v,k);
+        if !v[k].is_string() || (!date.is_empty() && (date.len()!=10 || date.starts_with("0000") || chrono::NaiveDate::parse_from_str(date,"%Y-%m-%d").is_err())) {
             return Err("日期须为 YYYY-MM-DD".into());
         }
     }
@@ -743,6 +745,69 @@ fn collect_ids(root: &Path, c: &Connection, term: &str, f: &Value, depth: u8, ca
     }
     Ok(ids)
 }
+// Old versions applied saved filters immediately, even when they differed from the
+// run manifest. Capture that exact selection once before the first edit or read.
+fn published_query(c:&Connection, id:&str, run:&str, index:Option<&Jcr>) -> R<(Value,HashSet<String>)> {
+    let stored:Option<(String,String)>=c.query_row("SELECT filters,pmids FROM published_queries WHERE run_id=?",[run],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    if let Some((filters,ids))=stored {
+        return Ok((serde_json::from_str(&filters).map_err(err)?,serde_json::from_str(&ids).map_err(err)?));
+    }
+    let f=query_filters(c,id)?;
+    if f["jcr"]==true && index.is_none(){return Err("请先上传并校验 JCR 文件".into());}
+    let mut stmt=c.prepare("SELECT pmid,data FROM members WHERE run_id=? ORDER BY position").map_err(err)?;
+    let rows=stmt.query_map([run],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(err)?;
+    let mut ids=HashSet::new();
+    for row in rows {
+        let (pmid,data)=row.map_err(err)?;
+        if qualifies(&serde_json::from_str(&data).map_err(err)?,&f,index){ids.insert(pmid);}
+        if f["mode"]!="full" && ids.len()>=f["limit"].as_u64().unwrap_or(30) as usize {break;}
+    }
+    c.execute("INSERT INTO published_queries VALUES(?,?,?)",params![run,f.to_string(),json!(ids).to_string()]).map_err(err)?;
+    Ok((f,ids))
+}
+fn preserve_selection(root:&Path,c:&Connection,id:&str)->R<()> {
+    let run:Option<String>=c.query_row("SELECT active_run FROM queries WHERE id=? AND source NOT IN ('zotero','import') AND active_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM published_queries WHERE run_id=active_run)",[id],|r|r.get(0)).optional().map_err(err)?;
+    if let Some(run)=run {
+        let j=ensure_jcr(root,c)?;
+        let index=if j.is_null(){None}else{Some(Jcr::load(root,s(&j,"version"))?)};
+        published_query(c,id,&run,index.as_ref())?;
+    }
+    Ok(())
+}
+const QUERY_CONFLICT:&str="检索式已被其他操作更新，请刷新后再编辑";
+const LIBRARY_BUSY:&str="文献库任务运行中，暂时不能更改当前文献集合";
+fn save_query(root:&Path,c:&Connection,p:&str,a:&Value,action:&str,library_busy:bool)->R<()> {
+    let text=s(a,"text").trim();
+    if text.len()>20000 {return Err("请输入有效检索式（最多 20000 字符）".into());}
+    let name=if action=="query.create" {"未命名检索式"} else {s(a,"name").trim()};
+    if name.is_empty(){return Err("请输入检索式名称".into());}
+    let new=s(a,"id").is_empty();
+    if new && action=="query.saveBatch" {return Err(QUERY_CONFLICT.into());}
+    let id=if new {uid()}else{s(a,"id").to_owned()};
+    valid_id(&id)?;
+    let previous=query_filters(c,&id)?;
+    let mut filters=if a["filters"].is_object(){a["filters"].clone()}else{previous.clone()};
+    if new {
+        let source=if a["source"]=="assistant" {"assistant"}else{"manual"};
+        c.execute("INSERT INTO queries(id,project,name,text,source) VALUES(?,?,?,?,?)",params![id,p,name,text,source]).map_err(err)?;
+    } else {
+        let revision=a["revision"].as_u64().ok_or(QUERY_CONFLICT)?;
+        let (source,old_text):(String,String)=c.query_row("SELECT source,text FROM queries WHERE id=? AND project=? AND revision=? AND archived=0",params![id,p,revision],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?.ok_or(QUERY_CONFLICT)?;
+        if source=="zotero" || source=="import" {
+            let mut allowed=previous.clone();
+            if source=="import" {
+                for key in ["jcr","quartiles","unknown"] {allowed[key]=filters[key].clone();}
+                if library_busy && allowed!=previous {return Err(LIBRARY_BUSY.into());}
+            }
+            filters=allowed;
+        }
+        preserve_selection(root,c,&id)?;
+        let text=if source=="zotero" || source=="import" {old_text.as_str()}else{text};
+        c.execute("UPDATE queries SET name=?,text=?,revision=revision+1,last_error='' WHERE id=? AND project=?",params![name,text,id,p]).map_err(err)?;
+    }
+    validate_filters(&filters)?;
+    put(c,&format!("queryFilters:{id}"),&filters)
+}
 fn corpus(root: &Path, c: &Connection, p: &str) -> R<Value> {
     let j = ensure_jcr(root, c)?;
     let index = if !j.is_null() {
@@ -769,18 +834,22 @@ fn corpus(root: &Path, c: &Connection, p: &str) -> R<Value> {
     let mut positions = HashMap::new();
     let mut xmls = HashMap::new();
     let mut origins = Vec::new();
-    let mut selected_counts:HashMap<String,usize>=HashMap::new();
+    let mut selections=HashMap::new();
     for row in rows {
         let (qid, name, run, pmid, data, xml, source) = row.map_err(err)?;
         let f = if let Some(f) = query_settings.get(&qid) {
             f.clone()
         } else {
-            let f = query_filters(c, &qid)?;
+            let f = if source=="zotero" || source=="import" {query_filters(c,&qid)?} else {
+                let (filters,ids)=published_query(c,&qid,&run,index.as_ref())?;
+                selections.insert(qid.clone(),ids);
+                filters
+            };
             query_settings.insert(qid.clone(), f.clone());
             f
         };
         let enabled = source != "zotero" && f["jcr"] == true;
-        if enabled && index.is_none() {
+        if enabled && index.is_none() && source=="import" {
             return Err("请先上传并校验 JCR 文件".into());
         }
         let mut paper: Value = serde_json::from_str(&data).map_err(err)?;
@@ -790,9 +859,7 @@ fn corpus(root: &Path, c: &Connection, p: &str) -> R<Value> {
             .unwrap_or_default();
         let known = matches.iter().any(|r| !s(r, "quartile").is_empty());
         let eligible=source=="zotero" || qualifies(&paper,&f,index.as_ref());
-        let selected=selected_counts.entry(qid.clone()).or_default();
-        let keep=eligible && (source=="zotero" || source=="import" || f["mode"]=="full" || *selected<f["limit"].as_u64().unwrap_or(30) as usize);
-        if keep {*selected+=1;}
+        let keep=selections.get(&qid).map_or(eligible,|ids|ids.contains(&pmid));
         let pos = if let Some(i) = positions.get(&pmid) {
             *i
         } else {
@@ -891,12 +958,18 @@ fn workspace(root: &Path, c: &Connection, p: &str) -> R<Value> {
         let f = query_filters(c, s(&q, "id"))?;
         q["filters"] = f.clone();
         if let Some(run) = q["activeRun"].as_str() {
-            let data: String = c
-                .query_row("SELECT data FROM runs WHERE id=?", [run], |r| r.get(0))
+            let (data,published):(String,Option<String>) = c
+                .query_row("SELECT r.data,p.filters FROM runs r LEFT JOIN published_queries p ON p.run_id=r.id WHERE r.id=?", [run], |r| Ok((r.get(0)?,r.get(1)?)))
                 .map_err(err)?;
             q["run"] = serde_json::from_str(&data).map_err(err)?;
             q["xmlExists"] = json!(project_file(root,p,s(&q["run"], "xmlPath"))?.is_file());
-            q["stale"] = json!(q["source"]!="zotero" && q["source"]!="import" && (query_fetch_stale(&q["run"],s(&q,"text"),&f) || (f["jcr"]==true && q["run"]["jcrVersion"]!=ensure_jcr(root,c)?["version"])));
+            let searchable=q["source"]!="zotero" && q["source"]!="import";
+            // A migrated selection may reflect edits made after the old run.
+            // Reverting those edits still requires reselecting the candidates.
+            let selected=published.map(|v|serde_json::from_str::<Value>(&v)).transpose().map_err(err)?;
+            q["stale"] = json!(searchable && (query_fetch_stale(&q["run"],s(&q,"text"),&f)
+                || selected.is_some_and(|previous|selection_changed(&previous,&f))
+                || (f["jcr"]==true && q["run"]["jcrVersion"]!=ensure_jcr(root,c)?["version"])));
         }
         if q["source"]=="zotero" {q["zoteroJob"]=zotero_import::source_job(root,p,&q)?;}
         queries.push(q);
@@ -911,9 +984,11 @@ fn same_candidate_search(run: &Value, term: &str, filters: &Value) -> bool {
         && ["start","end","sort","mode"].iter().all(|k|run["filters"][k]==filters[k])
 }
 fn query_fetch_stale(run: &Value, text: &str, filters: &Value) -> bool {
-    !same_candidate_search(run,text,filters)
-        || ["limit","jcr"].iter().any(|k|run["filters"][k]!=filters[k])
-        || (filters["jcr"]==true && quartile_selection(&run["filters"])!=quartile_selection(filters))
+    !same_candidate_search(run,text,filters) || selection_changed(&run["filters"],filters)
+}
+fn selection_changed(previous:&Value, filters:&Value)->bool {
+    ["mode","limit","jcr"].iter().any(|k|previous[k]!=filters[k])
+        || (filters["jcr"]==true && quartile_selection(previous)!=quartile_selection(filters))
 }
 fn quartile_selection(filters: &Value) -> std::collections::BTreeSet<String> {
     filters["quartiles"].as_array().into_iter().flatten().filter_map(|q|q.as_str().map(str::to_owned)).collect()
@@ -967,6 +1042,7 @@ fn run_query(root: &Path, c: &mut Connection, p: &str, id: &str, cancel: Option<
     let target=if f["mode"]=="full"{usize::MAX}else{f["limit"].as_u64().unwrap_or(30) as usize};
     let run=uid();let dir=project_dir(root,p)?.join(format!("pubmed/queries/{id}/runs/{run}"));fs::create_dir_all(&dir).map_err(err)?;
     let mut offset=articles.len();
+    if offset>ids.len(){return Err("PubMed 候选数量发生变化，请重试；旧结果已保留".into());}
     while offset<ids.len() && articles.iter().filter(|(_,a,_)|qualifies(a,&f,index.as_ref())).count()<target {
         check_query_cancel(cancel)?;
         let end=(offset+100).min(ids.len());let batch=&ids[offset..end];
@@ -1017,6 +1093,8 @@ fn run_query(root: &Path, c: &mut Connection, p: &str, id: &str, cancel: Option<
         )
         .map_err(err)?;
     }
+    let included:Vec<_>=articles.iter().filter(|(_,a,_)|qualifies(a,&f,index.as_ref())).take(target).map(|(id,_,_)|id).collect();
+    tx.execute("INSERT INTO published_queries VALUES(?,?,?)",params![run,f.to_string(),json!(included).to_string()]).map_err(err)?;
     let changed=tx.execute("UPDATE queries SET active_run=?,last_error='' WHERE id=? AND project=? AND revision=? AND archived=0",params![run,id,p,revision]).map_err(err)?;
     tx.commit().map_err(err)?;
     if changed == 0 {
@@ -1910,11 +1988,10 @@ fn download_rpc(root: &Path, action: &str, mut args: Value) -> R<Value> {
     if !python.is_file() {
         return Err("运行环境未安装，请在 ScholarNoteLM 安装目录运行“install-environment.command”".into());
     }
-    let owner = if std::env::current_exe()
+    let executable = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-        .as_deref()
-        == Some("scholarnotelm")
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
+    let owner = if matches!(executable.as_deref(), Some("scholarnotelm" | "scholarnotelm-core"))
     {
         std::process::id()
     } else {
@@ -2024,9 +2101,15 @@ pub fn dispatch(root: &Path, request: Value) -> R<Value> {
     }
     // Take source ownership before the project write lock (the worker only needs
     // the latter). Holding it through query.run closes the start/commit race.
-    let _source_operation=if ["zotero.start","query.run","query.save","query.create","query.filters.apply","query.toggle","query.archive","xml.import"].contains(&action){
+    let _source_operation=if ["zotero.start","query.run","query.save","query.saveBatch","query.create","query.filters.apply","query.toggle","query.archive","xml.import"].contains(&action){
         Some(zotero_import::source_operation(root,p)?)
     }else{None};
+    // Python starts library jobs under the same source-operations lock.
+    let library_busy=_source_operation.is_some() && project_dir(root,p)?.join("metadata/library-job.json").exists()
+        && download_rpc(root,"library.busy",json!({"project":p}))?["busy"]==true;
+    if library_busy && ["zotero.start","query.run","query.toggle","query.archive","xml.import"].contains(&action) {
+        return Err(LIBRARY_BUSY.into());
+    }
     let _lock = if !p.is_empty() && !["zotero.cancel", "zotero.status", "zotero.report", "zotero.collections", "zotero.preview", "query.run", "query.cancel", "chat", "chat.cancel"].contains(&action)
     {
         Some(project_lock(root, p)?)
@@ -2036,77 +2119,27 @@ pub fn dispatch(root: &Path, request: Value) -> R<Value> {
     if let Some(op)=action.strip_prefix("zotero."){return zotero_import::rpc(root,&mut c,p,op,a);}
     match action {
         "workspace" => workspace(root, &c, p),
-        "query.save" | "query.create" => {
+        "query.save" | "query.create" | "query.saveBatch" => {
             valid_id(p)?;
-            let text = s(a, "text").trim();
-            if text.len() > 20000 {
-                return Err("请输入有效检索式（最多 20000 字符）".into());
+            let rows=if action=="query.saveBatch" {
+                a["queries"].as_array().filter(|rows|!rows.is_empty()).ok_or("请提供要保存的检索式")?.as_slice()
+            } else {std::slice::from_ref(a)};
+            let tx=c.transaction().map_err(err)?;
+            for row in rows {
+                save_query(root,&tx,p,row,action,library_busy)?;
             }
-            let name = if action == "query.create" {
-                "未命名检索式"
-            } else {
-                s(a, "name").trim()
-            };
-            if name.is_empty() {
-                return Err("请输入检索式名称".into());
-            }
-            let id = if s(a, "id").is_empty() {
-                uid()
-            } else {
-                s(a, "id").to_string()
-            };
-            valid_id(&id)?;
-            let source:Option<String>=c.query_row("SELECT source FROM queries WHERE id=? AND project=?",params![id,p],|r|r.get(0)).optional().map_err(err)?;
-            if source.as_deref()==Some("zotero"){
-                c.execute("UPDATE queries SET name=? WHERE id=? AND project=?",params![name,id,p]).map_err(err)?;
-                return workspace(root,&c,p);
-            }
-            let f = if a["filters"].is_object() {
-                a["filters"].clone()
-            } else if s(a, "id").is_empty() {
-                defaults()
-            } else {
-                query_filters(&c, &id)?
-            };
-            validate_filters(&f)?;
-            let previous = query_filters(&c, &id)?;
-            let search_changed = ["start", "end", "sort", "mode", "limit"]
-                .iter()
-                .any(|k| previous[k] != f[k]);
-            let tx = c.transaction().map_err(err)?;
-            if s(a, "id").is_empty() {
-                tx.execute(
-                    "INSERT INTO queries(id,project,name,text,source) VALUES(?,?,?,?,?)",
-                    params![
-                        id,
-                        p,
-                        name,
-                        text,
-                        if a["source"] == "assistant" {
-                            "assistant"
-                        } else {
-                            "manual"
-                        }
-                    ],
-                )
-                .map_err(err)?;
-            } else {
-                let changed=tx.execute("UPDATE queries SET name=?,text=?,revision=revision+CASE WHEN text != ? OR ? THEN 1 ELSE 0 END,last_error='' WHERE id=? AND project=? AND revision=?",params![name,text,text,search_changed,id,p,a["revision"].as_u64().unwrap_or(0)]).map_err(err)?;
-                if changed == 0 {
-                    return Err("检索式已被其他操作更新，请刷新后再编辑".into());
-                }
-            }
-            put(&tx, &format!("queryFilters:{id}"), &f)?;
             tx.commit().map_err(err)?;
-            workspace(root, &c, p)
+            workspace(root,&c,p)
         }
         "query.filters.apply" => {
             valid_id(p)?;
             let dates = a["dates"].is_object();
             let jcr = a["jcr"].is_object();
-            if !dates && !jcr { return Err("请选择要统一的筛选条件".into()); }
-            // Only filter fields are accepted. Names, queries, limits and sort order stay independent.
+            let limit=a.get("limit").is_some();
+            if !limit && !dates && !jcr { return Err("请选择要统一的筛选条件".into()); }
+            // Only filter fields are accepted. Names, queries and sort order stay independent.
             let mut probe = defaults();
+            if limit {probe["limit"]=a["limit"].clone();}
             if dates { for key in ["start", "end"] { probe[key] = a["dates"][key].clone(); } }
             if jcr { for key in ["jcr", "quartiles", "unknown"] { probe[key] = a["jcr"][key].clone(); } }
             validate_filters(&probe)?;
@@ -2133,12 +2166,14 @@ pub fn dispatch(root: &Path, request: Value) -> R<Value> {
                 let previous = query_filters(&tx, &id)?;
                 let mut filters = previous.clone();
                 // An imported XML has no executable PubMed query; its date range is immutable.
+                if limit && source!="import" {filters["limit"]=probe["limit"].clone();filters["mode"]=json!("explore");}
                 if dates && source != "import" { for key in ["start", "end"] { filters[key] = probe[key].clone(); } }
                 if jcr { for key in ["jcr", "quartiles", "unknown"] { filters[key] = probe[key].clone(); } }
                 validate_filters(&filters)?;
                 if filters != previous {
-                    let search_changed = ["start", "end"].iter().any(|key| filters[key] != previous[key]);
-                    tx.execute("UPDATE queries SET revision=revision+?,last_error='' WHERE id=? AND project=?", params![search_changed as i32,id,p]).map_err(err)?;
+                    if source=="import" && library_busy {return Err(LIBRARY_BUSY.into());}
+                    preserve_selection(root,&tx,&id)?;
+                    tx.execute("UPDATE queries SET revision=revision+1,last_error='' WHERE id=? AND project=?", params![id,p]).map_err(err)?;
                     put(&tx, &format!("queryFilters:{id}"), &filters)?;
                 }
             }
@@ -2567,7 +2602,7 @@ pub fn dispatch(root: &Path, request: Value) -> R<Value> {
 mod tests {
     use super::*;
     fn temp() -> PathBuf {
-        let p = std::env::temp_dir().join(format!("scholarnotelm-test-{}", uid()));
+        let p = std::env::temp_dir().join(format!("scholarnotelm-test-{}-{:?}", uid(),std::thread::current().id()));
         fs::create_dir_all(&p).unwrap();
         p
     }
@@ -2958,7 +2993,7 @@ mod tests {
         write_file(&root.join("data/reference/jcr/fixture.json"),json!([{"journal":"Journal A","quartile":"Q1"},{"journal":"Journal B","quartile":"Q2"}]).to_string().as_bytes()).unwrap();
         put(&c,"jcr",&json!({"version":"fixture"})).unwrap();drop(c);
         let applied=call("query.filters.apply",patch);
-        assert_eq!(applied["corpus"]["included"],1);
+        assert_eq!(applied["corpus"]["included"],2); // The saved PubMed filters have not executed.
         let by_name=|name:&str| applied["queries"].as_array().unwrap().iter().find(|q|q["name"]==name).unwrap();
         assert_eq!(by_name("Search")["filters"]["limit"],77);
         assert_eq!(by_name("Search")["filters"]["sort"],"pub_date");
@@ -2983,6 +3018,39 @@ mod tests {
         assert_eq!(search["filters"]["start"],"");
         let reset=call("query.filters.apply",json!({"project":"test","jcr":{"jcr":false,"quartiles":[],"unknown":"keep"}}));
         assert_eq!(reset["corpus"]["included"],2);
+        let limited=call("query.filters.apply",json!({"project":"test","limit":1}));
+        for row in limited["queries"].as_array().unwrap(){
+            let affected=row["source"]!="import" && row["archived"]==false;
+            assert_eq!(row["filters"]["limit"],if affected{1}else{30});
+        }
+        assert_eq!(limited["corpus"]["snapshot"],reset["corpus"]["snapshot"]);
+        for limit in [json!(0),json!(10001),json!(1.5),Value::Null] {
+            assert!(dispatch(&root,json!({"action":"query.filters.apply","args":{"project":"test","limit":limit,"dates":{"start":"2025-01-01","end":""}}})).is_err());
+        }
+        assert_eq!(call("workspace",json!({"project":"test"}))["queries"],limited["queries"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn draft_batch_is_atomic_including_revision_conflicts() {
+        let root=temp();
+        let call=|action:&str,args:Value|dispatch(&root,json!({"action":action,"args":args}));
+        for name in ["First","Second"]{
+            call("query.save",json!({"project":"test","name":name,"text":"kidney"})).unwrap();
+        }
+        let initial=call("workspace",json!({"project":"test"})).unwrap();
+        let mut draft=initial["queries"].clone();
+        draft[0]["name"]=json!("Renamed");
+        draft[1]["filters"]["limit"]=json!(0);
+        assert!(call("query.saveBatch",json!({"project":"test","queries":draft})).is_err());
+        assert_eq!(initial["queries"],call("workspace",json!({"project":"test"})).unwrap()["queries"]);
+        draft[1]["filters"]["limit"]=json!(41);
+        let saved=call("query.saveBatch",json!({"project":"test","queries":draft})).unwrap();
+        assert_eq!(saved["queries"][0]["revision"],2);
+        assert_eq!(saved["queries"][1]["filters"]["limit"],41);
+        draft[0]["revision"]=json!(2);
+        draft[0]["name"]=json!("Not committed");
+        assert_eq!(call("query.saveBatch",json!({"project":"test","queries":draft})).unwrap_err(),QUERY_CONFLICT);
+        assert_eq!(saved["queries"],call("workspace",json!({"project":"test"})).unwrap()["queries"]);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -3129,6 +3197,17 @@ mod tests {
         assert_eq!(result["queries"][0]["run"]["qualified"],3);assert_eq!(result["corpus"]["included"],3);
         let ids=result["corpus"]["papers"].as_array().unwrap().iter().filter(|a|a["included"]==true).map(|a|s(a,"pmid")).collect::<Vec<_>>();assert_eq!(ids,vec!["1","101","102"]);
         assert!(result["corpus"]["papers"].as_array().unwrap().iter().any(|a|a["pmid"]=="2" && a["reason"]=="XML 无有效摘要"));
+        let current=project_dir(&root,p).unwrap().join("pubmed/current.xml");
+        let original=fs::read(&current).unwrap();
+        let mut draft=result["queries"][0].clone();
+        draft["project"]=json!(p);
+        draft["filters"]["limit"]=json!(4);
+        draft["filters"]["quartiles"]=json!(["Q3"]);
+        let pending=dispatch(&root,json!({"action":"query.save","args":draft})).unwrap();
+        assert_eq!(pending["queries"][0]["stale"],true);
+        assert_eq!(pending["corpus"]["snapshot"],result["corpus"]["snapshot"]);
+        assert_eq!(fs::read(&current).unwrap(),original);
+        assert_eq!(workspace(&root,&c,p).unwrap()["corpus"]["included"],3);
         f["limit"]=json!(4);put(&c,&format!("queryFilters:{id}"),&f).unwrap();
         let more=run_query(&root,&mut c,p,&id,None,false).unwrap();assert_eq!(more["corpus"]["included"],4);
         f["limit"]=json!(30);put(&c,&format!("queryFilters:{id}"),&f).unwrap();

@@ -19,12 +19,25 @@ def job(e):
         j.update(state='interrupted',error='流程进程已退出。已完成内容保留，可再次更新。');e.write_json(path(e),j)
     return j
 
-def check_owner(e,a):
+def settings(e):
+    return {'mode':read(e.ROOT/'config/library.json',{}).get('mode','pipeline')}
+
+def independent_review(e,action,a):
+    if action=='review.start':return True
+    if action not in ('review.writing.start','review.writing.retry'):return False
+    import review_service as r,review_writing as w
+    name=a['name']
+    if action=='review.writing.retry' and w.job(e,name).get('mode')=='prepare':return False
+    # The writing worker still validates every bundle before sending any text.
+    return bool(r.read(r.work(e,name)/'writing-round.json',{}).get('materialSnapshot'))
+
+def check_owner(e,a,action=None):
     import zotero_import
     z=zotero_import.current_job(e)
     if z and z.get("state") in ACTIVE:raise ValueError("Zotero 导入正在运行，请先完成或取消导入")
     j=job(e)
     if j and j['state'] in ACTIVE and a.get('workflowId')!=j['id']:
+        if j['mode']=='update' and independent_review(e,action,a):return
         raise ValueError('一键更新或清理正在运行，请先停止当前流程')
 
 def xml_hash(e):
@@ -64,9 +77,24 @@ def running(e):
                 result.append((kind,{**record,'name':directory.name}))
     return result
 
-def stop_children(e):
+def conflicts(kind,record):
+    return kind!='outline' and not (kind=='writing' and record.get('mode')=='write' and record.get('frozenMaterials'))
+
+def owned(e,j):
+    # Never inspect or wait on unrelated review/QA jobs when stopping an update.
+    import markdown_service as m,vector_service as v
+    if j.get('downloadId'):
+        e.recover()
+        for b in e.rows("SELECT * FROM batches WHERE id=? AND state IN ('queued','running','paused')",(j['downloadId'],)):
+            yield 'download',b
+    for kind,get in [('markdown',m.read_job),('vector',v.read_job)]:
+        child=get(e)
+        if child and child.get('workflowId')==j['id'] and (worker_alive(e,child.get('pid')) or child['state'] in ACTIVE):
+            yield kind,child
+
+def stop_children(e,j=None):
     import markdown_service as m,vector_service as v,review_service as r
-    for kind,record in running(e):
+    for kind,record in (owned(e,j) if j else running(e)):
         if kind=='zotero':e.atomic(files.base(e)/'metadata/zotero-imports'/record['id']/'cancel','cancel')
         elif kind=='download':e.control({'id':record['id'],'project':e.PROJECT,'command':'cancel'})
         elif kind=='markdown':m.rpc(e,'stop',{})
@@ -92,14 +120,15 @@ def inventory(e,scope='index',redundant=False):
     return {'project':e.PROJECT,'scope':scope,'includeRedundant':redundant,'counts':counts}
 
 def start(e,a,mode='update'):
-    with storage.file_lock(files.base(e)/'metadata/library-operations.lock'):
+    with storage.file_lock(files.base(e)/'metadata/source-operations.lock'),storage.file_lock(files.base(e)/'metadata/library-operations.lock'):
         check_owner(e,{})
-        if mode=='update' and running(e):raise ValueError('请先完成或停止当前项目的下载、转换、索引或综述任务')
+        if mode=='update' and any(conflicts(*task) for task in running(e)):raise ValueError('请先完成或停止当前项目的下载、转换、索引、材料准备或问答任务')
         if mode=='clear':
             if a.get('confirm')!=e.PROJECT:raise ValueError('请确认当前项目')
             if a.get('scope') not in ('pdf','markdown','index'):raise ValueError('清理范围无效')
         elif not files.current(e):raise ValueError('请先添加 PubMed 文献')
         j={'id':uuid.uuid4().hex,'mode':mode,'state':'queued','stage':'waiting','created':time.time(),'pid':0,'scope':a.get('scope'),'includeRedundant':bool(a.get('includeRedundant')),'stages':[],'xmlHash':xml_hash(e)}
+        if mode=='update':j['processingMode']=settings(e)['mode']
         e.write_json(path(e),j)
         log=files.folder(e,'logs/library-'+j['id'])
         env={**os.environ,'SCHOLARNOTELM_ROOT':str(e.ROOT),'PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1'}
@@ -115,7 +144,6 @@ def start(e,a,mode='update'):
 class Stopped(Exception):pass
 
 def run(e,ident):
-    import markdown_service as m,vector_service as v,vector_chunks as c
     j=read(path(e))
     if not j or j['id']!=ident:return
     j.update(pid=os.getpid(),state='running');log=files.folder(e,'logs/library-'+ident)
@@ -124,15 +152,6 @@ def run(e,ident):
         if (files.base(e)/'metadata'/('library-stop-'+ident)).exists():raise Stopped()
         if j['mode']=='update' and xml_hash(e)!=j['xmlHash']:raise ValueError('当前 XML 已改变，流程已停止。请重新点击一键更新')
     def stage(name):check();j['stage']=name;save()
-    def wait_for(get):
-        while True:
-            check();record=get()
-            if not record:raise ValueError('阶段任务记录丢失')
-            if record['state'] not in (*ACTIVE,'paused') and not worker_alive(e,record.get('pid')):return record
-            time.sleep(.4)
-    def record(name,result):
-        j['stages'].append({'stage':name,'state':result.get('state'),'failed':result.get('failed',0),'completed':result.get('completed',0),'skipped':result.get('skipped',0),'error':result.get('error','')});save()
-        if result.get('state') in ('stopped','cancelled','interrupted'):raise Stopped()
     try:
         save()
         with storage.file_lock(e.ROOT/'config/storage.lock',shared=True):
@@ -151,40 +170,21 @@ def run(e,ident):
                     result=files.reconcile_locked(e);result.update(files.register_local_pdfs(e))
                     result.update(files.update_missing_pdf_report_locked(e))
                 if result.get('errors') or result.get('invalid'):j['warnings']=result.get('errors',[])+result.get('invalid',[])
-                stage('download');status=m.status(e);wanted={i['pmid'] for i in status['items'] if not i['pdf'] and not i['abstractFallback']}
-                articles,_=c.xml_articles(e)
-                if wanted:
-                    result=e.rpc('start',{'project':e.PROJECT,'workflowId':ident,'papers':[articles[p] for p in sorted(wanted)],'owner':0})
-                    j['downloadId']=result['id'];save()
-                    result=wait_for(lambda:e.one('SELECT * FROM batches WHERE id=?',(result['id'],)))
-                    result['failed']=len(e.rows("SELECT 1 FROM items WHERE batch=? AND state IN ('failed','deferred')",(result['id'],)))
-                    record('download',result)
-                stage('markdown');status=m.status(e);pending=[i['pmid'] for i in status['items'] if i['pdf'] and (not i['ready'] or i['needsCleaning'] or i.get('needsConversion'))]
-                if pending:
-                    e.rpc('markdown.start',{'project':e.PROJECT,'workflowId':ident,'pmids':pending,'indexAfter':False})
-                    record('markdown',wait_for(lambda:m.read_job(e)))
-                stage('index')
-                # Explicit pipeline indexing is independent of the legacy autoIndex preference.
-                python=m.runtime(e.ROOT)
-                req={'action':'vector.start','args':{'project':e.PROJECT,'workflowId':ident}}
-                proc=subprocess.run([str(python),str(e.ROOT/'services/downloader/engine.py')],input=json.dumps(req),text=True,capture_output=True,env={**os.environ,'SCHOLARNOTELM_ROOT':str(e.ROOT)},timeout=120)
-                value=json.loads(proc.stdout)
-                if not value.get('ok'):raise ValueError(value.get('error','索引启动失败'))
-                record('index',wait_for(lambda:v.read_job(e)))
-                status=m.status(e);docs=c.documents(e,v.cache_profile(e,v.config(e)))
-                indexed={d['pmid'] for d in docs if d['indexed']}
-                j['unindexed']=[i['pmid'] for i in status['items'] if i['pmid'] not in indexed]
+                import library_pipeline
+                library_pipeline.update(e,j,check,save)
+                check()
             j['state']='partial' if j.get('unindexed') or any(s.get('failed') or s['state']=='failed' for s in j['stages']) else 'done'
-    except Stopped:
-        stop_children(e);j['state']='stopping';save()
-        while running(e):time.sleep(.5)
-        j['state']='stopped'
     except Exception as ex:
-        j.update(state='stopping',error=str(ex));save()
-        stop_children(e)
-        deadline=time.monotonic()+300
-        while running(e) and time.monotonic()<deadline:time.sleep(.5)
-        j['state']='failed'
+        stopped=isinstance(ex,Stopped)
+        j.update(state='stopping',error='' if stopped else str(ex));save()
+        if j['mode']=='update':
+            stop_children(e,j)
+            deadline=time.monotonic()+300
+            while list(owned(e,j)):
+                if time.monotonic()>=deadline:
+                    j.update(error='后台子任务尚未退出，请等待后重试');stopped=False;break
+                time.sleep(.3)
+        j['state']='stopped' if stopped else 'failed'
     finally:j['finished']=time.time();save()
 
 def safe_remove(base,target):
@@ -235,6 +235,13 @@ def clear_idle(e,j):
         return counts
 
 def rpc(e,op,a):
+    if op=='settings':return settings(e)
+    if op=='settings.save':
+        if a.get('mode') not in ('pipeline','sequential'):raise ValueError('未知文献处理模式')
+        value={'mode':a['mode']}
+        e.write_json(e.ROOT/'config/library.json',value)
+        return value
+    if op=='busy':return {'busy':(job(e) or {}).get('state') in ACTIVE}
     if op=='status':return {'job':job(e)}
     if op=='plan':return inventory(e,a.get('scope','index'),bool(a.get('includeRedundant')))
     if op=='start':return start(e,a)

@@ -25,7 +25,7 @@ async function transport<T>(action:string,args:Record<string,unknown>={}):Promis
   const r=await fetch('/__research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,args})});
   const result=await r.json();if(!r.ok||!result.ok)throw new Error(result.error||'研究服务暂时不可用');return result.data;
 }
-const cachedReads=new Set(['zotero.status','workspace','download.list','markdown.status','vector.status','vector.progress','library.status','library.overview','settings','profile.list','vector.settings','mesh.status','review.list','review.get','review.writing.activity','review.writing.progress','review.writing.status','review.writing.section','qa.list','qa.get','qa.inventory','qa.settings','chat.list','chat.get']);
+const cachedReads=new Set(['library.activity','zotero.status','workspace','download.list','markdown.status','vector.status','vector.progress','library.status','library.overview','settings','profile.list','vector.settings','mesh.status','review.list','review.get','review.writing.activity','review.writing.progress','review.writing.status','review.writing.section','qa.list','qa.get','qa.inventory','qa.settings','chat.list','chat.get']);
 const materialReads=['workspace','markdown.status','vector.status','library.overview','qa.inventory','review.list','review.writing.status'];
 const materialVersions=new Map<string,string>();
 function observeMaterials(action:string,args:Record<string,unknown>,data:unknown){

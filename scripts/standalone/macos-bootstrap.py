@@ -133,8 +133,14 @@ def main():
         if args.check:
             verify(bundle, root, metadata)
         elif not args.prepare_only:
-            return subprocess.call([str(bundle/'Contents/MacOS/scholarnotelm-core')],
-                                   cwd=root, env=environment(root))
+            # Keep Finder's original PID so Dock reopen/quit reaches AppKit directly.
+            # Preserve the per-user lock across exec for the lifetime of the app.
+            core = str(bundle/'Contents/MacOS/scholarnotelm-core')
+            os.chdir(root)
+            os.set_inheritable(lock.fileno(), True)
+            env = environment(root)
+            env['SCHOLARNOTELM_LAUNCHER_FD'] = str(lock.fileno())
+            os.execve(core, [core], env)
     return 0
 
 

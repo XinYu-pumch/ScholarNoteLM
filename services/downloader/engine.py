@@ -269,7 +269,7 @@ def recover():
     finally:lock.close()
     return True
 
-def create(a):
+def create(a,*,batch_id=None):
     project=ident(a['project']); papers=a.get('papers',[])
     if not papers:raise ValueError('没有可下载的 PubMed 文献')
     recover()
@@ -290,7 +290,7 @@ def create(a):
             selected.append(paper)
         papers=selected
         if not papers:raise ValueError('当前纳入集合没有 Bloom 命中且缺失有效 PDF 的已尝试文献')
-    cfg=config(); bid=uuid.uuid4().hex
+    cfg=config(); bid=batch_id or uuid.uuid4().hex
     if a.get('mode')=='zotero':cfg['downloadMode']='zotero'
     if a.get('convertAfter'):
         import markdown_service as markdown
@@ -812,9 +812,16 @@ async def run_batch(b):
                     execute('INSERT OR REPLACE INTO assets VALUES(?,?,?)',(b['project'],i['pmid'],json.dumps(info)))
                     execute("UPDATE items SET state='skipped',source=?,bytes=? WHERE batch=? AND pmid=?",(info['source'],check['bytes'],bid,i['pmid']))
                 except Exception as e:event(b,i['pmid'],'existing','已有文件无效，将重新下载',error=str(e))
-        timeout=httpx.Timeout(cfg['timeout'],read=max(60,cfg['timeout']))
-        from network import SystemProxyTransport
-        async with httpx.AsyncClient(timeout=timeout,follow_redirects=True,max_redirects=10,trust_env=False,transport=SystemProxyTransport(),headers={'User-Agent':'ScholarNoteLM/0.4 (literature research)'}) as client:
+        if zotero_only:
+            # The local API helper owns its client. A fresh worker has no HTTP
+            # download modules loaded, and needs no external-source session.
+            from contextlib import nullcontext
+            session=nullcontext()
+        else:
+            timeout=httpx.Timeout(cfg['timeout'],read=max(60,cfg['timeout']))
+            from network import SystemProxyTransport
+            session=httpx.AsyncClient(timeout=timeout,follow_redirects=True,max_redirects=10,trust_env=False,transport=SystemProxyTransport(),headers={'User-Agent':'ScholarNoteLM/0.4 (literature research)'})
+        async with session as client:
             for stage in (['zotero'] if zotero_only else STAGES):
                 if stage=='europe_pmc_getpdf':continue  # Executed together with S3.
                 if stage=='zotero':
@@ -1116,14 +1123,18 @@ def rpc(action,a):
     global PROJECT
     if a.get('project'):PROJECT=ident(a['project'])
     import library_service
+    if action=='library.activity':
+        import project_activity
+        return project_activity.summary(sys.modules[__name__],a.get('projects',[]))
     if action.startswith('library.'):return library_service.rpc(sys.modules[__name__],action.removeprefix('library.'),a)
     mutating=action in ('start','import','clear','markdown.start','markdown.reconcile','vector.start','vector.project.bind','qa.start','reader.start') or (action=='control' and a.get('command') in ('resume','retry')) or action in ('review.start','review.writing.start','review.writing.prepare','review.writing.prepare.resume','review.writing.reset','review.writing.retry')
+    if 'workflowId' in a:a={k:v for k,v in a.items() if k!='workflowId'}
     if action=='control' and a.get('command')=='resume':
         current=library_service.job(sys.modules[__name__])
-        if current and current['state'] in library_service.ACTIVE and current.get('downloadId')==a.get('id'):a={**a,'workflowId':current['id']}
+        if current and current['state'] in library_service.ACTIVE and current.get('downloadId')==a.get('id'):a={**a,'workflowId':current['id'],'owner':current.get('pid',0)}
     if mutating:
         with storage.file_lock(corpus_files.base(sys.modules[__name__])/'metadata/library-operations.lock'):
-            library_service.check_owner(sys.modules[__name__],a)
+            library_service.check_owner(sys.modules[__name__],a,action)
             return dispatch_rpc(action,a)
     return dispatch_rpc(action,a)
 

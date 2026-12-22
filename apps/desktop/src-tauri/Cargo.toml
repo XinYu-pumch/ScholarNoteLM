@@ -1,6 +1,6 @@
 [package]
 name = "scholarnotelm"
-version = "0.6.5"
+version = "0.7.0"
 description = "A thoughtful workspace for literature research"
 authors = ["ScholarNoteLM"]
 edition = "2021"
@@ -30,6 +30,7 @@ fs2 = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+libc = "0.2"
 system-configuration = "0.7"
 
 [profile.release]

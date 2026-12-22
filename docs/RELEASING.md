@@ -69,12 +69,12 @@ Mac 详见 [MACOS_STANDALONE.md](MACOS_STANDALONE.md)；Windows 详见 [WINDOWS_
 
 | 产物 | 构建入口 |
 | --- | --- |
-| Mac 源码配套程序 | `runtimes/downloader/bin/python scripts/build-source-release.py` |
+| Mac 源码配套程序与 GitHub 附件 | `runtimes/downloader/bin/python scripts/build-source-release.py --archives` |
 | Windows 源码配套程序 | `runtimes\downloader\Scripts\python.exe scripts/build-windows-release.py` |
 | Mac 独立版（同时生成配套程序） | `runtimes/downloader/bin/python scripts/build-source-release.py --standalone` |
 | Windows 独立版 | `scripts/build-windows-standalone.py`，参数和依赖见 [Windows 独立版文档](WINDOWS_STANDALONE.md#构建命令) |
 
-源码配套程序及源码 ZIP 位于 `dist/release/`；Mac 独立版只生成 `dist/macos-standalone/ScholarNoteLM.app`（不附 ZIP 或中间目录），Windows 独立包位于 `dist/standalone/`。只有打包成功并不代表功能验收通过。
+Mac 日常构建默认只产出 App，传入 `--archives` 时才生成 GitHub 附件。源码配套程序及源码 ZIP 位于 `dist/release/`；Mac 独立版只生成 `dist/macos-standalone/ScholarNoteLM.app`（不附 ZIP 或中间目录），Windows 独立包位于 `dist/standalone/`。只有打包成功并不代表功能验收通过。
 
 ## 5. 不发布个人数据
 

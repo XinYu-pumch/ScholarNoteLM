@@ -12,7 +12,7 @@ import {mergeWritingProgress,type WritingJob} from './review-writing-progress';
 import {usePageState,useScrollMemory} from './page-memory';
 import ModelPicker from './ModelPicker';
 import EvidenceResources,{type EvidenceResource} from './EvidenceResources';
-import NumberInput from './NumberInput';
+import NumberInput,{validateNumbers} from './NumberInput';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import ReviewBody,{type BodyBlock} from './ReviewBody';
 import {BookOpen,Check,ChevronRight,PanelLeft,SlidersHorizontal,FileText,FolderOpen,LoaderCircle,Play,RefreshCw,Save,Square,X} from 'lucide-react';
@@ -89,6 +89,7 @@ export default function ReviewWriting({projectId,name,visible,outlineRevision,ou
 
  async function saveSettings(){
   if(!cfg)return;
+  validateNumbers(cfg.concurrency,cfg.topK);
   const d=await request<Status>('settings',cfg);setData(d);setCfg(d.config);setDirty(false);setSettingsOpen(false);notify('撰写参数已保存',{tone:'success'});
  }
  const draftDialog=useUnsavedChanges({label:'撰写设置',dirty,busy,save:saveSettings,discard:()=>{if(data)setCfg(data.config);setDirty(false);setSettingsOpen(false);setError('');}});
@@ -113,7 +114,7 @@ export default function ReviewWriting({projectId,name,visible,outlineRevision,ou
  {error&&!settingsOpen&&<div className="wb-alert" role="alert">{tr(error)}<button className="text-button" onClick={()=>setError('')}>{tr("关闭")}</button></div>}
  {!data||!cfg?<div className="review-generation"><LoaderCircle className="spin" size={18}/>{tr("正在载入撰写工作台…")}</div>:<>
  {settingsOpen&&<Modal title={tr("撰写设置")} className="writing-settings-modal" onClose={closeSettings}>
- <h3>{tr("正文生成")}</h3><div className="writing-fields writing-primary-fields"><ModelPicker label={tr("撰写模型")} value={{profileId:cfg.profileId,model:cfg.model||''}} disabled={blocked} onChange={value=>{setCfg({...cfg,...value});setDirty(true);}}/><label>{tr("并发数")}<NumberInput aria-label={tr("撰写并发数")} type="number" min={1} value={cfg.concurrency} disabled={blocked} onChange={e=>edit('concurrency',Number(e.target.value))}/></label><label>{tr("每节参考片段数")}<NumberInput aria-label={tr("每节参考片段数")} type="number" min={1} value={cfg.topK} disabled={blocked} onChange={e=>edit('topK',Number(e.target.value))}/></label></div><details className="review-extra writing-more-settings"><summary><ChevronRight size={14}/>{tr("高级设置")}</summary><Field className="writing-requirements">{tr("额外要求")}<textarea aria-label={tr("正文额外要求")} rows={3} maxLength={15000} disabled={blocked} placeholder={tr("论述重点、篇幅倾向、证据边界、写作风格…")} value={cfg.requirements} onChange={e=>edit('requirements',e.target.value)}/></Field>
+ <h3>{tr("正文生成")}</h3><div className="writing-fields writing-primary-fields"><ModelPicker label={tr("撰写模型")} value={{profileId:cfg.profileId,model:cfg.model||''}} disabled={blocked} onChange={value=>{setCfg({...cfg,...value});setDirty(true);}}/><label>{tr("并发数")}<NumberInput aria-label={tr("撰写并发数")} type="number" min={1} value={cfg.concurrency} disabled={blocked} onValueChange={n=>edit('concurrency',n)}/></label><label>{tr("每节参考片段数")}<NumberInput aria-label={tr("每节参考片段数")} type="number" min={1} value={cfg.topK} disabled={blocked} onValueChange={n=>edit('topK',n)}/></label></div><details className="review-extra writing-more-settings"><summary><ChevronRight size={14}/>{tr("高级设置")}</summary><Field className="writing-requirements">{tr("额外要求")}<textarea aria-label={tr("正文额外要求")} rows={3} maxLength={15000} disabled={blocked} placeholder={tr("论述重点、篇幅倾向、证据边界、写作风格…")} value={cfg.requirements} onChange={e=>edit('requirements',e.target.value)}/></Field>
  <button className="text-button" onClick={()=>void execute(async()=>{await rpc('review.writing.open-prompts',{project:projectId,name});})}><FolderOpen size={14}/>{tr("查看工作文件")}</button></details>
 
  {error&&<p className="wb-inline-error" role="alert">{tr(error)}</p>}

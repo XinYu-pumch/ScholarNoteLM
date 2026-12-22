@@ -522,7 +522,7 @@
   width: 84px
 }
 .query-table .q-count {
-  width: 60px
+  width: 76px
 }
 .query-table .q-date {
   width: 88px
@@ -534,7 +534,7 @@
   width: 100px
 }
 .query-table .q-actions {
-  width: 112px
+  width: 128px
 }
 .query-table input:not([type=checkbox]),.query-table select {
   width: 100%;
@@ -577,15 +577,17 @@
   text-align: left;
   padding: 7px 3px
 }
-.query-status {
+.query-table .query-status {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--fs-footnote);
   color: var(--accent);
-  white-space: nowrap;
+  white-space: normal;
   background: var(--accent-soft);
   padding: 5px 6px;
   border-radius: var(--radius-sm)
 }
-.query-status.warn {
+.query-table .query-status.warn {
   color: var(--ochre);
   background: var(--ochre-tint)
 }

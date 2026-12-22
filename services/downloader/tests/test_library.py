@@ -70,3 +70,48 @@ class LibraryTests(unittest.TestCase):
   e.atomic(self.base/'metadata/library-stop-flow','stop')
   with patch.object(l,'running',return_value=[]),patch.object(e,'rpc',side_effect=AssertionError('No stage should start')):l.run(e,'flow')
   self.assertEqual(l.job(e)['state'],'stopped');self.assertTrue((self.base/'pdf/1.pdf').exists())
+ def test_global_mode_is_validated_and_frozen_on_start(self):
+  self.assertEqual(l.rpc(e,'settings',{}),{'mode':'pipeline'})
+  with self.assertRaises(ValueError):l.rpc(e,'settings.save',{'mode':'fast'})
+  l.rpc(e,'settings.save',{'mode':'sequential'})
+  with patch.object(l.subprocess,'Popen') as spawn,patch.object(l,'running',return_value=[('outline',{}),('writing',{'mode':'write','frozenMaterials':True})]):
+   spawn.return_value.pid=0;l.start(e,{})
+  l.rpc(e,'settings.save',{'mode':'pipeline'})
+  self.assertEqual(l.job(e)['processingMode'],'sequential')
+  self.assertTrue(l.rpc(e,'busy',{})['busy'])
+  self.assertTrue(l.conflicts('writing',{'mode':'prepare','frozenMaterials':True}))
+  self.assertTrue(l.conflicts('writing',{'mode':'write'}))
+ def test_update_allows_only_independent_review_jobs_and_rejects_forged_ownership(self):
+  flow={'id':'active','mode':'update','state':'running','pid':0}
+  args={'project':e.PROJECT,'name':'Review1','workflowId':flow['id']}
+  e.write_json(l.path(e),flow)
+  with patch.object(e,'dispatch_rpc',return_value=True):
+   self.assertTrue(e.rpc('review.start',args))
+   for op in ('review.writing.start','review.writing.prepare','vector.start','markdown.start','start'):
+    with self.subTest(op=op),self.assertRaises(ValueError):e.rpc(op,args)
+   e.write_json(self.base/'review/Review1/writing-round.json',{'materialSnapshot':{'sourceSignature':'fixed'}})
+   self.assertTrue(e.rpc('review.writing.start',args))
+   self.assertTrue(e.rpc('review.writing.retry',args))
+   e.write_json(self.base/'review/Review1/writing-job.json',{'mode':'prepare','state':'failed'})
+   with self.assertRaises(ValueError):e.rpc('review.writing.retry',args)
+   e.write_json(l.path(e),dict(flow,mode='clear'))
+   for op in ('review.start','review.writing.start'):
+    with self.assertRaises(ValueError):e.rpc(op,args)
+ def test_stop_only_own_children_even_with_active_outline(self):
+  e.write_json(m.job_path(e),{'id':'mine','workflowId':'flow','state':'running'})
+  e.write_json(v.job_path(e),{'id':'foreign','workflowId':'other','state':'running'})
+  with patch.object(l,'running',side_effect=AssertionError('scan leaked to other tasks')),patch.object(r,'rpc',side_effect=AssertionError('outline cancelled')):
+   l.stop_children(e,{'id':'flow'})
+  self.assertTrue((self.base/'metadata/markdown-stop-mine').exists())
+  self.assertFalse((self.base/'metadata/vector-stop-foreign').exists())
+ def test_marker_feed_deduplicates_and_releases_idle_worker(self):
+  folder=self.base/'logs/test'
+  job={'logPath':str(folder),'workflowId':'flow','feed':True,'pmids':['1']}
+  e.write_json(folder/'inbox.json',{'closed':True,'pmids':['1','2','2','3']})
+  self.assertEqual(list(m.papers(e,job,lambda:False)),['1','2','3'])
+  e.write_json(folder/'inbox.json',{'closed':False,'pmids':[]})
+  self.assertEqual(list(m.papers(e,job,lambda:False,idle_seconds=0)),['1','2','3'])
+ def test_source_operations_exclude_workflow_start(self):
+  import storage
+  with storage.file_lock(self.base/'metadata/source-operations.lock'),self.assertRaises(ValueError):l.start(e,{})
+  self.assertFalse(l.path(e).exists())

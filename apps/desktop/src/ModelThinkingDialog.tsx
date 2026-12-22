@@ -1,3 +1,4 @@
+import NumberInput,{validateNumbers} from './NumberInput';
 import {useEffect,useRef,useState} from 'react';
 import {t as tr} from './i18n';
 import DraftModal,{DraftCancel} from './DraftModal';
@@ -31,7 +32,7 @@ export default function ModelThinkingDialog({model,profile,data,onApply,onClose}
  const select=(value:ThinkingSelection|null)=>{const next={...draft.thinkingByModel};if(value)next[model]=value;else delete next[model];update({thinkingByModel:next});};
  const values=(p:Profile)=>[p.thinkingByModel?.[model],p.reasoningByModel?.[model],p.reasoningBudgetByModel?.[model]];
  const dirty=JSON.stringify(values(profile))!==JSON.stringify(values(draft));
- const apply=async()=>{
+ const validateBudget=()=>{
   if(ordinary&&selected?.level==='budget'){
    const n=selected.budget,budget=preset?.budget;
    if(n==null||!Number.isInteger(n)||!budget||n<budget.min||n>budget.max){setError(tr('请填写此预设支持的整数思考 token 预算'));throw Error(tr('请填写此预设支持的整数思考 token 预算'));}
@@ -40,22 +41,25 @@ export default function ModelThinkingDialog({model,profile,data,onApply,onClose}
    const n=draft.reasoningBudgetByModel?.[model],budget=meta?.budget;
    if(n==null||!Number.isInteger(n)||n<(budget?.min||1)||(budget?.max!=null&&n>budget.max)){setError(tr('请填写此模型支持的正整数思考 token 预算'));throw Error(tr('请填写此模型支持的正整数思考 token 预算'));}
   }
+ };
+ const apply=async()=>{
+  validateBudget();
   if(dirty)onApply({thinkingByModel:draft.thinkingByModel,reasoningByModel:draft.reasoningByModel,reasoningBudgetByModel:draft.reasoningBudgetByModel});
   onClose();
  };
  const run=async(probe=false)=>{
   const token=++revision.current;setBusy(true);setError('');setTest(null);
-  try{const result=await rpc<ConnectionTestResult>('llm.test',{profile:{...draft,model,testThinkingProbe:probe}});if(token===revision.current)setTest(result);}
+  try{validateNumbers(profile.timeout,profile.temperature);validateBudget();const result=await rpc<ConnectionTestResult>('llm.test',{profile:{...draft,model,testThinkingProbe:probe}});if(token===revision.current)setTest(result);}
   catch(e){if(token===revision.current)setError(message(e));}
   finally{setBusy(false);}
  };
  return <DraftModal title="思考设置" subtitle={model} className="model-thinking-dialog" onClose={onClose} dirty={dirty} busy={busy} save={apply} saveLabel="应用">
   <div className="wb-form">
    {ordinary?<><label>{tr('思考预设')}<Select aria-label={tr('{p0} 思考预设',{p0:model})} value={selected?.preset||''} disabled={busy} onChange={e=>{const next=data.thinkingPresets?.find(p=>p.id===e.target.value);select(next?{preset:next.id,level:next.defaultLevel,...(next.output?.defaultMode&&next.output.defaultMode!=='default'?{output:next.output.defaultMode}:{})}:null);}}><option value="">{tr('服务端默认')}</option>{data.thinkingPresets?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}{selected&&!preset&&<option value={selected.preset}>{tr('预设不可用')}</option>}</Select></label>
-   {preset&&<><label>{tr('思考强度')}<Select aria-label={tr('{p0} 思考强度',{p0:model})} disabled={busy} value={selected?.level||preset.defaultLevel} onChange={e=>{const next={...selected!,level:e.target.value};if(next.level==='budget')next.budget=next.budget??preset.budget?.default;else delete next.budget;select(next);}}>{preset.levels.map(value=><option key={value} value={value}>{value}</option>)}</Select></label>{preset.budget&&selected?.level==='budget'&&<label>{tr('思考 token 预算')}<input type="number" min={preset.budget.min} max={preset.budget.max} step={1} disabled={busy} aria-label={tr('{p0} 思考 token 预算',{p0:model})} value={selected.budget??''} onChange={e=>select({...selected,budget:e.target.value===''?undefined:Number(e.target.value)})}/></label>}{preset.note&&<p className="quiet small">{preset.note}</p>}
+   {preset&&<><label>{tr('思考强度')}<Select aria-label={tr('{p0} 思考强度',{p0:model})} disabled={busy} value={selected?.level||preset.defaultLevel} onChange={e=>{const next={...selected!,level:e.target.value};if(next.level==='budget')next.budget=next.budget??preset.budget?.default;else delete next.budget;select(next);}}>{preset.levels.map(value=><option key={value} value={value}>{value}</option>)}</Select></label>{preset.budget&&selected?.level==='budget'&&<label>{tr('思考 token 预算')}<NumberInput type="number" min={preset.budget.min} max={preset.budget.max} step={1} disabled={busy} aria-label={tr('{p0} 思考 token 预算',{p0:model})} value={selected.budget??NaN} onValueChange={n=>select({...selected,budget:n})}/></label>}{preset.note&&<p className="quiet small">{preset.note}</p>}
    <label>{tr('思考输出')}<Select aria-label={tr('{p0} 思考输出',{p0:model})} disabled={busy||!preset.output||preset.output.modes.length<2} value={selected?.output||'default'} onChange={e=>{const next={...selected!};if(e.target.value==='default')delete next.output;else next.output=e.target.value;select(next);}}>{(preset.output?.modes||['default']).map(value=><option key={value} value={value}>{tr(value==='summary'?'请求思考摘要':value==='off'?'不请求思考摘要':'预设默认')}</option>)}</Select></label><p className="quiet small">{tr(preset.output?.note||'思考输出由服务端决定。')}</p></>}
    {!preset&&<p className="quiet small">{tr('未选择预设时保持普通请求；服务端返回的思考文本仍会自动接收。')}</p>}</>:<><label>{tr('思考强度')}<Select aria-label={tr('{p0} 思考强度',{p0:model})} disabled={busy||!meta?.levels?.length} value={level} onChange={e=>{const next={...draft.reasoningByModel};if(e.target.value)next[model]=e.target.value;else delete next[model];update({reasoningByModel:next});}}><option value="">{tr('服务端默认')}</option>{meta?.levels?.map(value=><option key={value} value={value}>{value}</option>)}</Select></label>
-   {meta?.budget&&level==='budget'&&<label>{tr('思考 token 预算')}<input type="number" min={meta.budget.min} max={meta.budget.max} step={1} disabled={busy} aria-label={tr('{p0} 思考 token 预算',{p0:model})} value={draft.reasoningBudgetByModel?.[model]??''} onChange={e=>{const next={...draft.reasoningBudgetByModel};if(e.target.value==='')delete next[model];else next[model]=Number(e.target.value);update({reasoningBudgetByModel:next});}}/></label>}
+   {meta?.budget&&level==='budget'&&<label>{tr('思考 token 预算')}<NumberInput type="number" min={meta.budget.min} max={meta.budget.max} step={1} disabled={busy} aria-label={tr('{p0} 思考 token 预算',{p0:model})} value={draft.reasoningBudgetByModel?.[model]??NaN} onValueChange={n=>{const next={...draft.reasoningBudgetByModel};next[model]=n;update({reasoningBudgetByModel:next});}}/></label>}
    <p className="quiet small">{tr(meta?.note||'使用供应商模块的官方思考设置，思考输出由模块及服务端决定。')}</p>{meta?.output?.note&&<p className="quiet small">{tr(meta.output.note)}</p>}</>}
    <div className="thinking-test-actions"><button className="button secondary compact" disabled={busy||!draft.baseUrl.trim()} onClick={()=>void run()}>{tr('测试当前设置')}</button>{ordinary&&<button className="button secondary compact" disabled={busy||!selected||!draft.baseUrl.trim()} onClick={()=>void run(true)}>{tr('深入验证参数')}</button>}</div>
    {ordinary&&<p className="quiet small">{tr('深入验证会先发送正常请求，再用一个错误思考参数作对照；不会保存错误值。')}</p>}

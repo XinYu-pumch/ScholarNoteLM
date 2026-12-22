@@ -11,7 +11,7 @@ import ReviewBody,{type BodyBlock} from './ReviewBody';
 import EvidenceResources,{type EvidenceResource} from './EvidenceResources';
 import ConversationList from './ConversationList';
 import ConversationDialog from './ConversationDialog';
-import NumberInput from './NumberInput';
+import NumberInput,{validateNumbers} from './NumberInput';
 import {memo,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -63,12 +63,12 @@ export function QASettings(){
  useEffect(()=>{let alive=true;void rpc<Config>('qa.settings').then(c=>{if(alive){setCfg(c);setBaseline(c);}}).catch(e=>{if(alive)setError(message(e));});return()=>{alive=false;};},[]);
  const [baseline,setBaseline]=useState<Config|null>(null);
  const change=(c:Config)=>{setCfg(c);setDirty(true);};
- async function persist(){if(!cfg)return;const {answerProfile,answerModel,plannerProfile,plannerModel,evidenceProfile,evidenceModel,...options}=cfg;const saved=await rpc<Config>('qa.settings.save',options);setCfg(saved);setBaseline(saved);setDirty(false);notify('问答设置已保存，下次提问生效',{tone:'success'});}
+ async function persist(){if(!cfg)return;validateNumbers(cfg.topK,cfg.queriesPerRound,cfg.minRounds,cfg.maxRounds,cfg.contextChars,cfg.evidenceConcurrency,cfg.maxSteps,cfg.toolsPerRound);const {answerProfile,answerModel,plannerProfile,plannerModel,evidenceProfile,evidenceModel,...options}=cfg;const saved=await rpc<Config>('qa.settings.save',options);setCfg(saved);setBaseline(saved);setDirty(false);notify('问答设置已保存，下次提问生效',{tone:'success'});}
  const draftDialog=useUnsavedChanges({label:'文献问答设置',dirty,busy,save:persist,discard:()=>{setCfg(baseline);setDirty(false);}});
  return <div className="qa-settings">{draftDialog}<h2>{tr("文献问答")}</h2><p className="quiet">{tr("调整查找文献的范围和轮数。")}</p><div className="settings-feedback">{error&&<div role="alert" className="wb-alert">{tr(error)}</div>}</div>{cfg&&<form onSubmit={async e=>{e.preventDefault();setBusy(true);setError('');try{await persist();}catch(e){setError(message(e));}finally{setBusy(false);}}}><fieldset disabled={busy} className="wb-form">
- <div className="wb-form-grid">{([['topK','每次检索的参考片段数'],['queriesPerRound','每轮检索次数上限'],['minRounds','最少检索轮数'],['maxRounds','最多检索轮数']] as const).map(([key,label])=><label key={key}>{tr(label)}<NumberInput type="number" min={1} step={1} required value={cfg[key]} onChange={e=>change({...cfg,[key]:Number(e.target.value)})}/></label>)}</div>
+ <div className="wb-form-grid">{([['topK','每次检索的参考片段数'],['queriesPerRound','每轮检索次数上限'],['minRounds','最少检索轮数'],['maxRounds','最多检索轮数']] as const).map(([key,label])=><label key={key}>{tr(label)}<NumberInput type="number" min={1} step={1} required value={cfg[key]} onValueChange={n=>change({...cfg,[key]:n})}/></label>)}</div>
  <p className="quiet small">{tr("检索次数越多，通常等待越久。")}</p>
- <details className="model-advanced"><summary>{tr("文献概览设置")}<ChevronDown size={13}/></summary><div className="wb-form-grid">{([['contextChars','每次阅读长度 · 字符'],['evidenceConcurrency','阅读并发数'],['maxSteps','阅读步骤上限'],['toolsPerRound','每步查找次数上限']] as const).map(([key,label])=><label key={key}>{tr(label)}<NumberInput type="number" min={key==='contextChars'?12000:1} step={1} value={cfg[key]} onChange={e=>change({...cfg,[key]:Number(e.target.value)})}/></label>)}</div></details>
+ <details className="model-advanced"><summary>{tr("文献概览设置")}<ChevronDown size={13}/></summary><div className="wb-form-grid">{([['contextChars','每次阅读长度 · 字符'],['evidenceConcurrency','阅读并发数'],['maxSteps','阅读步骤上限'],['toolsPerRound','每步查找次数上限']] as const).map(([key,label])=><label key={key}>{tr(label)}<NumberInput type="number" min={key==='contextChars'?12000:1} step={1} value={cfg[key]} onValueChange={n=>change({...cfg,[key]:n})}/></label>)}</div></details>
  </fieldset><button className="button primary" disabled={busy||!dirty}>{busy?<LoaderCircle size={14} className="spin"/>:null}{tr("保存问答设置")}</button></form>}</div>;
 }
 

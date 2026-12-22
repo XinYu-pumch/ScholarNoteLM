@@ -31,10 +31,30 @@ def read_job(e):
         process=corpus_files.base(e)/'metadata/markdown-process.json'
         info=json.loads(process.read_text()) if process.exists() else {}
         if info.get('id')==value['id']:value['pid']=info.get('pid')
-    if value and value['state'] in ('queued','running','stopping') and value.get('pid') and not e.process_alive(value['pid']):
+    if value and value['state'] in ('queued','running','stopping') and (
+        (value.get('pid') and not e.process_alive(value['pid'])) or
+        (not value.get('pid') and time.time()-value.get('created',time.time())>30)):
+
         value.update(state='interrupted',error='转换进程已退出，可以重新转换；已完成的 Markdown 会复用。')
         e.write_json(path,value)
     return value
+
+def papers(e,job,cancelled,idle_seconds=8):
+    """Drain the coordinator's atomic inbox, keeping one loaded model for near arrivals."""
+    yield from job['pmids']
+    if not job.get('workflowId') or not job.get('feed'):return
+    inbox=Path(job['logPath'])/'inbox.json'
+    deadline=time.monotonic()+idle_seconds
+    while not cancelled() and time.monotonic()<deadline:
+        value=json.loads(inbox.read_text()) if inbox.is_file() else {}
+        new=set(value.get('pmids',()))-set(job['pmids'])
+        if new:
+            for p in sorted(new,key=int):
+                job['pmids'].append(e.pmid(p))
+                yield p
+            deadline=time.monotonic()+idle_seconds
+        if value.get('closed'):return
+        time.sleep(.2)
 
 def ensure_idle(e):
     job=read_job(e)
@@ -155,7 +175,7 @@ def rpc(e,action,a):
             folder='pdf' if mode=='convert' else 'markdown/raw';ext='pdf' if mode=='convert' else 'md'
             papers=sorted([p for p in ids if (corpus_files.base(e)/folder/f'{p}.{ext}').is_file()],key=int)
             if not papers:raise ValueError('没有可转换的 PDF' if mode=='convert' else '没有可重新清洗的原始 Markdown')
-            job={'id':uuid.uuid4().hex,'project':e.PROJECT,'state':'queued','mode':mode,'pmids':papers,'config':config(e),'created':time.time(),'pid':None,'owner':a.get('owner',0),'completed':0,'failed':0,'skipped':0,'current':'','items':[],'requestId':request_id,'indexAfter':bool(a.get('indexAfter',False)),'force':bool(a.get('force',False)),'replaceEdited':bool(a.get('replaceEdited',False))}
+            job={'workflowId':a.get('workflowId'),'feed':bool(a.get('feed')),'id':uuid.uuid4().hex,'project':e.PROJECT,'state':'queued','mode':mode,'pmids':papers,'config':config(e),'created':time.time(),'pid':None,'owner':a.get('owner',0),'completed':0,'failed':0,'skipped':0,'current':'','items':[],'requestId':request_id,'indexAfter':bool(a.get('indexAfter',False)),'force':bool(a.get('force',False)),'replaceEdited':bool(a.get('replaceEdited',False))}
             e.write_json(job_path(e),job)
             outdir=corpus_files.folder(e,'logs/markdown-'+job['id']);job['logPath']=str(outdir);e.write_json(job_path(e),job)
             env={**os.environ,'SCHOLARNOTELM_ROOT':str(e.ROOT),'PYTHONUNBUFFERED':'1','PYTHONUTF8':'1','TMPDIR':str(e.ROOT/'tmp'),'TEMP':str(e.ROOT/'tmp'),'TMP':str(e.ROOT/'tmp')}

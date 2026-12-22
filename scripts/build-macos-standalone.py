@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 from install_assets import manifest as assets_manifest, matches
-from release_manifest import source_files, sha, validate
+from release_manifest import source_files, sha, validate, generate
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ('python', 'downloader', 'marker', 'retrieval', 'node', 'playwright')
@@ -95,6 +95,8 @@ def assemble(source_app, app, pairing, assets):
     contents = app/'Contents'
     payload = contents/'Resources/payload'
     payload.mkdir()
+    if pairing != generate(ROOT):
+        raise ValueError('Rebuild the source app before assembling the standalone edition.')
     public = source_files(ROOT)
     for name in public:
         target = payload/name
@@ -125,10 +127,14 @@ def assemble(source_app, app, pairing, assets):
     info.write_bytes(plistlib.dumps(value))
     # Sign nested app/code before recording hashes; outer signing must not mutate payload.
     subprocess.run(['/usr/bin/codesign', '--force', '--deep', '--sign', '-', str(app)], check=True)
+    public_hashes = {name: sha(payload/name) for name in public}
+    if public != source_files(ROOT) or any(sha(ROOT/name) != digest for name,digest in public_hashes.items()):
+        raise ValueError('Source changed while building the app. Please rebuild.')
+    validate(payload, pairing)
     metadata = {'schemaVersion': 1, 'platform': 'macos-arm64', 'version': pairing['version'],
                 'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                 'sourceTreeDirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT).strip()),
-                'sourceFiles': {name: sha(ROOT/name) for name in public}, 'files': records(payload)}
+                'sourceFiles': public_hashes, 'files': records(payload)}
     (contents/'Resources/standalone-manifest.json').write_text(json.dumps(metadata, separators=(',', ':')))
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(app)], check=True)
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True)

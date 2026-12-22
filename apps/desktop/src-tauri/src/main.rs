@@ -54,10 +54,19 @@ fn close_guard_answer(app: tauri::AppHandle, state: tauri::State<'_, Mutex<ExitG
     if approved { app.exit(0); }
 }
 
+fn reveal_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) { let _ = window.unminimize(); }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 fn request_guarded_exit(app: &tauri::AppHandle) {
+    // A Dock quit can arrive while the editor (and a pending draft prompt) is hidden.
+    reveal_main(app);
     let ticket = app.state::<Mutex<ExitGuard>>().lock().unwrap().request();
     if let Some(ticket) = ticket {
-        if let Some(window) = app.get_webview_window("main") { let _ = window.set_focus(); }
         if app.emit_to("main", "app-close-requested", ticket).is_err() {
             app.state::<Mutex<ExitGuard>>().lock().unwrap().answer(ticket, false);
         }
@@ -65,6 +74,16 @@ fn request_guarded_exit(app: &tauri::AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Ok(value) = std::env::var("SCHOLARNOTELM_LAUNCHER_FD") {
+        // The bootstrap kept its lock across exec. Workers must never inherit it.
+        std::env::remove_var("SCHOLARNOTELM_LAUNCHER_FD");
+        if let Ok(fd) = value.parse::<libc::c_int>() {
+            if fd >= 3 {
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
+            }
+        }
+    }
     if std::env::args().any(|a|a=="--zotero-worker") {
         if let Ok(root)=workspace_root(){research::zotero_worker_entry(&root);}
         return;
@@ -73,6 +92,13 @@ fn main() {
         .manage(Mutex::new(ExitGuard::default()))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(target_os = "macos")]
+                if window.label() == "main" {
+                    // Preserve the WebView, including unfinished drafts and live sessions.
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if window.state::<Mutex<ExitGuard>>().lock().unwrap().intercept() {
                     api.prevent_close(); request_guarded_exit(window.app_handle());
                 }
@@ -108,6 +134,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Unable to launch ScholarNoteLM");
     app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            reveal_main(app);
+        }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if app.state::<Mutex<ExitGuard>>().lock().unwrap().intercept() {
                 api.prevent_exit(); request_guarded_exit(app);

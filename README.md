@@ -10,9 +10,18 @@
 
 Mac 用户也可使用 [完整独立 App](docs/MACOS_STANDALONE.md)：包内包含运行环境、模型与浏览器，无需克隆仓库或额外安装。设置保存在用户的 Application Support 目录，研究文件保存在用户选择的工作目录。
 
-本文是使用与开发入口。按 **2026-11-10 的当前源码**核对，包版本为 `0.6.5`；版本号不代表旧打包副本已同步更新。开发约束见 [AGENTS.md](AGENTS.md)，功能细节见 [文档索引](docs/README.md)。文档与源码冲突时以源码为准。
+本文是使用与开发入口。当前版本为 **0.7.0**；版本号不代表旧打包副本已同步更新。开发约束见 [AGENTS.md](AGENTS.md)，功能细节见 [文档索引](docs/README.md)。文档与源码冲突时以源码为准。
 
 ## 1. 产品约定与已知边界
+
+### 0.7.0 使用要点
+
+- **Mac 关闭与退出**。点击红色关闭按钮或按 ⌘W 隐藏主窗口，草稿和后台任务保留。点击 Dock 图标重新显示。Dock 右键“退出”、应用菜单退出或 ⌘Q 才请求退出，并检查未保存的修改。正式退出后，部分任务可能中止。
+- **跨项目工作**。切换项目后，已启动的检索助手回答、文献问答、下载、转换、索引及综述任务可继续。项目菜单显示活动类型，“任务中心 → 全部项目”可查看各项目。PubMed 检索式执行仍由当前工作台管理，执行过程中请先完成或停止检索。
+- **文献处理模式**。“设置 → 全文转换”可选择流水线处理（默认）或顺序处理，对所有项目的下一次一键更新生效。流水线让下载、转换和索引重叠进行，沿用现有限速。多个项目共用转换设备时依次使用 Marker。暂停下载后已到位的材料可继续处理。
+- **并行写作**。一键更新期间可用当前 XML 中的摘要生成大纲，也可使用已完整冻结的材料撰写正文。停止更新只取消本轮子任务。准备新的综述材料和新的文献问答需等待更新结束。
+- **补充全文和移出文献**。将有效 PDF 放入项目 `pdf/<PMID>.pdf`，或在文献库 PDF 操作中选择“从 Zotero 导入”。补入后再次一键更新，成功发布的全文索引替换原摘要索引。仅在 Zotero 中增加附件不会自动触发重复下载。移出所有启用来源后，活动索引会清理，PDF 和 Markdown 另行备份。详见[生命周期](docs/ARTIFACT_LIFECYCLE.md)。
+- **检索式编辑**。多行修改可一次保存，执行成功后更新 PubMed 纳入结果。批量筛选中的数量、日期、JCR 默认都不勾选。可手动分段输入日期、选择年月或使用近 1/3/5/10 年快捷范围。数字输入允许暂时清空，必填值在保存时校验。
 
 ### 当前功能与约定
 
@@ -71,8 +80,11 @@ Mac 用户也可使用 [完整独立 App](docs/MACOS_STANDALONE.md)：包内包�
 ./scripts/npm-local.sh run research:build # Rust 研究桥接 CLI
 ./scripts/npm-local.sh run dev            # 浏览器调试
 ./scripts/npm-local.sh run build          # 前端构建
-runtimes/downloader/bin/python scripts/build-source-release.py # 源码安装版 .app
+runtimes/downloader/bin/python scripts/build-source-release.py # 更新源码版 App
+runtimes/downloader/bin/python scripts/build-source-release.py --standalone # 同时生成独立 App
 ```
+
+Mac 构建默认只生成 App，不生成 DMG 或 ZIP。仅在制作 GitHub 源码配套附件时追加 `--archives`。独立版位置为 `dist/macos-standalone/ScholarNoteLM.app`。
 
 不要同时启动独立 Vite 和 Tauri dev 争用 1420，也不要多实例编辑同一项目。前端热更新，Rust 按需重编译；已经运行的 Python worker 不热替换。日常预编译程序不使用开发服务器。旧 `.command` / `.cmd` 启动器已移除，开发仍可使用上述命令。见 [开发说明](docs/DEVELOPMENT.md) 和 [发布说明](docs/RELEASING.md)。
 

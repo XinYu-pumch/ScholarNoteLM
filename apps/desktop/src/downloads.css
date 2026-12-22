@@ -131,3 +131,8 @@
 .pdf-mirrors textarea[readonly] {color:var(--muted);background:var(--bg)}
 .pdf-mirrors .pdf-mirrors-body>label {max-width:none}
 @media(max-width:700px){.download-settings .pdf-connection-card {grid-template-rows:none}.pdf-connection-card h3,.pdf-connection-card .wb-check,.pdf-connection-card .pdf-connection-field,.pdf-connection-card p {grid-row:auto}}
+
+.library-processing {border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:20px}
+.library-processing [role=radiogroup] {display:grid;gap:12px;margin:16px 0}
+.library-processing label {display:flex;align-items:baseline;gap:10px;cursor:pointer;font-weight:var(--fw-medium)}
+.library-processing small {display:block;color:var(--muted);font-size:var(--fs-footnote);font-weight:var(--fw-regular);line-height:1.6;margin-top:4px}

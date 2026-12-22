@@ -28,7 +28,11 @@ if (dev) {
     process.exit(1);
   }
 }
-const child = spawn(process.execPath, [cli, ...process.argv.slice(2)], {
+const args = process.argv.slice(2);
+if (!dev && process.platform === 'darwin' && !args.some(arg => ['--bundles', '-b', '--no-bundle'].includes(arg) || arg.startsWith('--bundles='))) {
+  args.push('--bundles', 'app');
+}
+const child = spawn(process.execPath, [cli, ...args], {
   cwd: path.join(root, 'apps/desktop'), stdio: 'inherit', env,
   detached: !windows,
 });

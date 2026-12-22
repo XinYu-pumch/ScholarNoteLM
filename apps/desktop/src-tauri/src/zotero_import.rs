@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(w["queries"][0]["run"]["zotero"]["selectedCollections"][1]["path"],"Other branch");
         assert_eq!(w["corpus"]["papers"][0]["sources"].as_array().unwrap().len(),2);assert_eq!(w["queries"][0]["stale"],false);
         assert!(run_query(&root,&mut c,"test",s(&first,"sourceId"),None,true).unwrap_err().contains("快照"));
-        let saved=dispatch(&root,json!({"action":"query.save","args":{"project":"test","id":first["sourceId"],"name":"Renamed","text":"malicious[tiab]","filters":{"jcr":true}}})).unwrap();
+        let saved=dispatch(&root,json!({"action":"query.save","args":{"project":"test","id":first["sourceId"],"revision":w["queries"][0]["revision"],"name":"Renamed","text":"malicious[tiab]","filters":{"jcr":true}}})).unwrap();
         assert_eq!(saved["queries"][0]["text"],"");assert_eq!(saved["queries"][0]["name"],"Renamed");assert_eq!(saved["corpus"]["included"],1);
         let batch=dispatch(&root,json!({"action":"query.filters.apply","args":{"project":"test","dates":{"start":"2026-01-01","end":"2026-02-01"}}})).unwrap();
         assert_eq!(batch["queries"][0]["filters"]["start"],"");
@@ -359,7 +359,7 @@ mod tests {
         let owner=source_operation(&root,"test").unwrap();
         assert!(dispatch(&root,json!({"action":"zotero.start","args":{"project":"test"}})).unwrap_err().contains("文献来源任务正在执行"));
         drop(owner);create_pending(&root,&mut c,"test",&mut j).unwrap();
-        for action in ["query.run","query.save","query.create","query.filters.apply","query.toggle","query.archive","xml.import","zotero.start"]{
+        for action in ["query.run","query.save","query.saveBatch","query.create","query.filters.apply","query.toggle","query.archive","xml.import","zotero.start"]{
             assert!(dispatch(&root,json!({"action":action,"args":{"project":"test"}})).unwrap_err().contains("Zotero 导入正在运行"),"{action}");
         }
         assert!(dispatch(&root,json!({"action":"workspace","args":{"project":"test"}})).is_ok());

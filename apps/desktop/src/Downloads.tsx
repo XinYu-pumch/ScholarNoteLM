@@ -1,7 +1,7 @@
 import {t as tr} from './i18n';
 import Field from './Field';
 import {useUnsavedChanges,useDraftGuard} from './useUnsavedChanges';
-import NumberInput from './NumberInput';
+import NumberInput,{validateNumbers} from './NumberInput';
 import {useEffect,useState} from 'react';
 import {FileText,FolderOpen,Save,LoaderCircle,Check,ChevronRight,Pencil,RotateCcw} from 'lucide-react';
 import {useApp} from './context';
@@ -57,7 +57,7 @@ export function DownloadSettings(){
  }
  async function persist(){if(cfg)await persistPatch({email:cfg.email,fastOa:cfg.fastOa},'下载设置已保存');}
  async function persistZotero(value=zoteroDraft){if(value===null)return;await persistPatch({zoteroAddress:value},'Zotero 地址已保存');setZoteroDraft(null);}
- async function persistRequests(value=requestDraft){if(!value)return;await persistPatch(value,'下载速度与超时已保存');setRequestDraft(null);}
+ async function persistRequests(value=requestDraft){if(!value)return;validateNumbers(...Object.values(value));await persistPatch(value,'下载速度与超时已保存');setRequestDraft(null);}
  async function runSave(action:()=>Promise<void>){setBusy(true);setError('');setSaved('');try{await action();}catch(e){setError(message(e));}finally{setBusy(false);}}
  function clearFeedback(){setError('');setSaved('');}
  async function persistMirrors(){const value=await rpc<DownloadConfig>('download.settings.save',{mirrors:mirrors.split('\n').map(v=>v.trim()).filter(Boolean)});setCfg(v=>v?{...v,mirrors:value.mirrors}:v);setBaseline(v=>v?{...v,mirrors:value.mirrors}:v);setMirrors(value.mirrors.join('\n'));setEditingMirrors(false);setSaved('Sci-Hub 镜像已保存');}
@@ -80,7 +80,7 @@ export function DownloadSettings(){
   <details className="pdf-source-card pdf-request-settings"><summary><ChevronRight size={15}/><span>{tr("下载速度与超时")}</span></summary>
    <DownloadEditActions editing={requestDraft!==null} onEdit={()=>{setRequestDraft(requestSettings(cfg));clearFeedback();}} onCancel={()=>{setRequestDraft(null);clearFeedback();}} onSave={()=>void runSave(()=>persistRequests())} onReset={()=>void runSave(()=>persistRequests(DEFAULT_REQUEST_SETTINGS))}/>
    <div className="pdf-request-grid">
-    {REQUEST_FIELDS.map(([key,label,min,max])=><label key={key}>{tr(label)}<NumberInput aria-label={tr(label)} type="number" min={min} max={max} value={(requestDraft??cfg)[key]} readOnly={!requestDraft} onChange={e=>{setRequestDraft(v=>v?{...v,[key]:Number(e.target.value)}:v);clearFeedback();}}/></label>)}
+    {REQUEST_FIELDS.map(([key,label,min,max])=><label key={key}>{tr(label)}<NumberInput aria-label={tr(label)} type="number" min={min} max={max} value={(requestDraft??cfg)[key]} readOnly={!requestDraft} onValueChange={n=>{setRequestDraft(v=>v?{...v,[key]:n}:v);clearFeedback();}}/></label>)}
    </div>
   </details>
  </fieldset><div className="model-save-bar"><span>{tr("用于之后的下载和重试")}</span><button className="button primary" disabled={busy||editingMirrors||zoteroDraft!==null||!!requestDraft}><Save size={15}/>{busy?tr("正在保存…"):tr("保存下载设置")}</button></div></form></div>;

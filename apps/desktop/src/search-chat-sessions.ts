@@ -30,3 +30,14 @@ export async function startSearchSession(project:string,threadId:string,text:str
  finally{if(timer!==undefined)clearTimeout(timer);latest=undefined;session.sequence=sequence;session.active=false;endSearchTrace(session.streamId,!!session.error);changed();}
 }
 export async function stopSearchSession(project:string,threadId:string){const s=searchSession(project,threadId);if(s?.active)await rpc('chat.cancel',{streamId:s.streamId});}
+
+// Stable snapshots avoid rerendering the project list on every streamed token.
+export function subscribeSearchActivity(listener:()=>void) {
+ listeners.add(listener);
+ return ()=>{listeners.delete(listener);};
+}
+export function searchActivity(){
+ const counts:Record<string,number>=Object.create(null);
+ for(const s of sessions.values())if(s.active)counts[s.project]=(counts[s.project]||0)+1;
+ return JSON.stringify(counts);
+}

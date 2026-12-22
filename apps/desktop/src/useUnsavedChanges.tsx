@@ -11,6 +11,7 @@ export function useDraftGuard(options: {
   save: () => Promise<void>;
   discard: () => void;
   saveLabel?: string;
+  localOnly?: boolean;
   scope?: 'page' | 'dialog';
 }) {
   const current = useRef(options);
@@ -32,7 +33,7 @@ export function useDraftGuard(options: {
   };
   useEffect(() => {
     mounted.current=true;
-    const unregister = registerNavigationGuard(check,options.scope==='dialog'?1:0);
+    const unregister = options.localOnly ? ()=>{} : registerNavigationGuard(check,options.scope==='dialog'?1:0);
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (current.current.dirty || savingRef.current) { event.preventDefault(); event.returnValue = ''; }
     };

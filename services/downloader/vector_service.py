@@ -158,7 +158,8 @@ def read_job(e):
     if job and job['state'] in ACTIVE:
         process=files.base(e)/'metadata/vector-process.json';info=json.loads(process.read_text()) if process.exists() else {}
         pid=job.get('pid') or (info.get('pid') if info.get('id')==job['id'] else None)
-        if pid and not e.process_alive(pid):job.update(state='interrupted',error='索引进程已退出，重新建立索引会复用已成功生成的向量');e.write_json(p,job)
+        if pid:job['pid']=pid
+        if (pid and not e.process_alive(pid)) or (not pid and time.time()-job.get('created',time.time())>30):job.update(state='interrupted',error='索引进程已退出，重新建立索引会复用已成功生成的向量');e.write_json(p,job)
     return job
 
 def start(e,a):
@@ -183,13 +184,18 @@ def start(e,a):
         # carry their model identity when moved into a fresh installation.
         project_embedding.bind(e,cfg,only_if_unbound=True)
         (files.base(e)/'metadata/index-cleared.json').unlink(missing_ok=True)
-        chunks.sync(e);docs=chunks.documents(e,cache_profile(e,cfg));pmids=a.get('pmids')
+        pmids=a.get('pmids')
         if pmids is not None:
-            if not isinstance(pmids,list) or any(p not in {d['pmid'] for d in docs} for p in pmids):raise ValueError('只能索引当前 XML 中的文献')
-            docs=[d for d in docs if d['pmid'] in pmids]
+            ids=files.current(e) or set()
+            if not isinstance(pmids,list) or any(p not in ids for p in pmids):raise ValueError('只能索引当前 XML 中的文献')
+        chunks.sync(e,pmids,reconcile=not a.get('workflowId'))
+        docs=chunks.documents(e,cache_profile(e,cfg),pmids=pmids)
         docs=[d for d in docs if d['chunks']]
+        if a.get('workflowId'):
+            docs=[d for d in docs if not (d['indexed'] and d['metadataReady'])]
+            if not docs:return {'count':0}
         if not docs:raise ValueError('没有可索引的文本：请完成全文转换，或检查摘要及最小分块长度')
-        job={'tokenBudget':a.get('tokenBudget','auto'),'adaptive':bool(a.get('adaptive',cfg.get('adaptive',False))),'id':uuid.uuid4().hex,'state':'queued','project':e.PROJECT,'profile':cache_profile(e,cfg),'config':public(cfg),'pmids':[d['pmid'] for d in docs],'created':time.time(),'owner':a.get('owner',0),'requestId':request,'mode':mode,'completed':0,'failed':0,'skipped':0,'current':'','items':[]}
+        job={'workflowId':a.get('workflowId'),'tokenBudget':a.get('tokenBudget','auto'),'adaptive':bool(a.get('adaptive',cfg.get('adaptive',False))),'id':uuid.uuid4().hex,'state':'queued','project':e.PROJECT,'profile':cache_profile(e,cfg),'config':public(cfg),'pmids':[d['pmid'] for d in docs],'created':time.time(),'owner':a.get('owner',0),'requestId':request,'mode':mode,'completed':0,'failed':0,'skipped':0,'current':'','items':[]}
         out=files.folder(e,'logs/vectorization-'+job['id']);job['logPath']=str(out);e.write_json(job_path(e),job)
         env={**os.environ,'SCHOLARNOTELM_ROOT':str(e.ROOT),'PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(e.ROOT/'tmp'),'TEMP':str(e.ROOT/'tmp'),'TMP':str(e.ROOT/'tmp')}
         python=e.ROOT/('runtimes/marker/Scripts/python.exe' if os.name=='nt' else 'runtimes/marker/bin/python')
@@ -233,6 +239,8 @@ def publish_document(e,cfg,pid,doc,check):
         if chunks.input_signature(now)!=input_hash or chunks.metadata_signature(current['metadata'])!=chunks.metadata_signature(doc['metadata']):raise ValueError('文献信息已改变，请重新索引')
         c.execute('INSERT OR REPLACE INTO indexed VALUES(?,?,?,?)',(pid,p,doc['version'],input_hash))
         c.execute('INSERT OR REPLACE INTO indexed_metadata VALUES(?,?,?)',(pid,p,chunks.metadata_signature(current['metadata'])))
+        if current['metadata']['sourceKind']=='fulltext':
+            chunks.retire_abstract_vectors(c,pid,p,now)
     check()
     return {'pmid':p,'state':'success','chunks':len(records)}
 
@@ -254,8 +262,8 @@ def run(e,job_id):
                     c.execute('DELETE FROM indexed WHERE profile=?',(pid,));c.execute('DELETE FROM indexed_metadata WHERE profile=?',(pid,))
                     if job['mode']=='recompute':
                         c.execute('DELETE FROM embeddings WHERE profile=?',(pid,));c.execute('DELETE FROM embedding_owners WHERE profile=?',(pid,))
-            chunks.sync(e)
-            initial={d['pmid']:d for d in chunks.documents(e,pid) if d['pmid'] in job['pmids']}
+            chunks.sync(e,job['pmids'],reconcile=not job.get('workflowId'))
+            initial={d['pmid']:d for d in chunks.documents(e,pid,pmids=job['pmids'])}
             with chunks.connect(e) as db:
                 wanted_all={chunks.digest(r[0]) for d in initial.values() for r in db.execute('SELECT text FROM chunks WHERE version=?',(d['version'],))}
                 ready_hashes={r[0] for r in db.execute('SELECT input_hash FROM embeddings WHERE profile=?',(pid,))}&wanted_all
@@ -312,7 +320,7 @@ def run(e,job_id):
                         # Bound scheduled requests, allowing cancellation between waves.
                         for at in range(0,len(groups),cfg['concurrency']):
                             if stopped():break
-                            futures={pool.submit(embed,[t for _,t in g],cfg):g for g in groups[at:at+cfg['concurrency']]}
+                            futures={pool.submit(embed,[t for _,t in g],cfg,check=check_job,root=e.ROOT):g for g in groups[at:at+cfg['concurrency']]}
                             errors=[]
                             for future in concurrent.futures.as_completed(futures):
                                 try:values=future.result()
@@ -334,6 +342,7 @@ def run(e,job_id):
                     if stopped():job['state']='stopped';break
                     publish_document(e,cfg,pid,doc,lambda:None)
                     job['completed']+=1;job['items'].append({'pmid':p,'state':'success','chunks':len(records),'newEmbeddings':len(pending),'seconds':round(time.monotonic()-began,2)})
+                except InterruptedError:raise
                 except Exception as ex:
                     job['failed']+=1;job['items'].append({'pmid':p,'state':'failed','error':str(ex)[:800]})
                 finally:save()

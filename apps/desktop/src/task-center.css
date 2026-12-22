@@ -41,3 +41,11 @@
 @media(max-width:1100px){.task-card-main{grid-template-columns:minmax(0,1fr) auto;gap:18px}.task-card-progress{grid-column:1/-1;grid-row:2}.task-card-controls{grid-column:2;grid-row:1}.task-card-title p{font-size:var(--fs-caption)}}
 @media(max-width:600px){.task-card-main{padding:18px;gap:14px}.task-card-title{gap:9px}.task-card-title h2{font-size:var(--fs-body)}.task-card-title p{max-width:170px}.task-card-icon{display:none}.task-card-controls{max-width:150px}.task-card-details{padding:16px}.task-center .page-heading{align-items:flex-start;gap:16px;flex-wrap:wrap}.task-item-list>div{gap:10px}.task-state{white-space:normal;text-align:right}}
 @media(prefers-reduced-motion:reduce){.task-progress-track>span{transition:none}}
+
+.project-activity {display:block;color:var(--accent);font-size:var(--fs-caption);line-height:1.5}
+.task-scope {display:flex;gap:8px;margin-bottom:16px}
+.all-project-tasks {border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
+.project-task-row {display:grid;grid-template-columns:minmax(130px,1fr) 2fr auto;gap:18px;align-items:center;padding:18px 22px}
+.project-task-row + .project-task-row {border-top:1px solid var(--line)}
+.project-task-row strong {overflow-wrap:anywhere;font-weight:var(--fw-semibold)}
+.project-task-row span {color:var(--muted);font-size:var(--fs-subhead);line-height:1.6}

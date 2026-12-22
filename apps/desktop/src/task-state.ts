@@ -7,9 +7,15 @@ export function currentDownload(batches:DownloadBatch[],project:string){
  const own=batches.filter(b=>b.project===project).sort((a,b)=>b.created-a.created);
  return own.find(b=>downloadHeld(b.state))||own[0];
 }
-export type Pipeline={id:string;mode:string;state:string;stage:string;created:number;error?:string};
+export type StageProgress={state:string;total:number;completed:number;skipped:number;failed:number;error?:string};
+export type Pipeline={processingMode?:'pipeline'|'sequential';progress?:Partial<Record<'download'|'markdown'|'index',StageProgress>>;id:string;mode:string;state:string;stage:string;created:number;error?:string};
 export function waitingStage(flow:Pipeline|null|undefined,kind:'download'|'markdown'|'index',created=0){
  if(!flow||flow.mode!=='update'||!taskActive(flow.state)||flow.state==='stopping'||flow.stage==='stopping'||created>=flow.created)return '';
+ if(flow.stage==='pipeline'){
+  const step=flow.progress?.[kind];
+  if(step?.state==='done')return '';
+  return step?.state==='waiting'?(kind==='index'?'等待可索引文本':'等待可转换 PDF'):'正在准备';
+ }
  const order=['waiting','reconcile','download','markdown','index'];
  const current=order.indexOf(flow.stage),target=order.indexOf(kind);
  if(current<0||current>target)return '';

@@ -258,3 +258,5 @@
 
 
 .literature-workflow>.index-live-progress{grid-column:1/-1;padding:16px 0 0}
+
+.workflow-stage-progress progress {display:block;width:100%;height:5px;margin-top:4px;accent-color:var(--accent)}
