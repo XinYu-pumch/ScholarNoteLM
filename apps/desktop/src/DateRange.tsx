@@ -57,6 +57,9 @@ function Calendar({value,anchor,pick,close}:{value:string;anchor:HTMLElement;pic
   place();
   const outside=(e:Event)=>{
    const node=e.target as Element;
+   // WKWebView may focus the containing dialog on pointer down before a
+   // calendar button gets its click. Actual backdrop presses are handled below.
+   if(e.type==='focusin'&&(node===element.closest('dialog')||node===document.body))return;
    if(!element.contains(node)&&!anchor.contains(node)&&!node.closest('.app-select-menu'))close();
   };
   window.addEventListener('resize',place);
@@ -92,6 +95,7 @@ function Calendar({value,anchor,pick,close}:{value:string;anchor:HTMLElement;pic
   return <button type="button" className="icon-button" aria-label={label} title={label} disabled={next.getFullYear()<1||next.getFullYear()>9999} onClick={()=>move(next)}><Icon size={16}/></button>;
  }
  return createPortal(<div ref={panel} className="date-calendar" role="dialog" aria-label={tr('选择日期')}
+  onMouseDown={e=>{if(e.button===0&&(e.target as Element).closest('button'))e.preventDefault();}}
   onKeyDown={e=>{if(e.key==='Escape'&&!isComposing(e)){e.preventDefault();e.stopPropagation();anchor.focus();close();}}}>
   <div className="date-navigation">
    {navigate(-12,tr('上一年'),ChevronsLeft)}{navigate(-1,tr('上个月'),ChevronLeft)}

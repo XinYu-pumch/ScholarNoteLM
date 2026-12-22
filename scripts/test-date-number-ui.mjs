@@ -96,7 +96,11 @@ try {
  expect(await calendar.evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&el.scrollWidth<=el.clientWidth;})).toBeTruthy();
  await page.keyboard.press('PageDown');await page.keyboard.press('Enter');
  await expect(start).toHaveValue('2024-02-29');
- await button('选择日期').first().click();await button('上一年').click();
+ await button('选择日期').first().click();
+ // Safari can give the native dialog focus just before a navigation click.
+ await calendar.evaluate(el=>el.closest('dialog').dispatchEvent(new FocusEvent('focusin',{bubbles:true})));
+ await button('上一年').click();
+ await expect(page.getByRole('combobox',{name:'年份'})).toContainText('2023');
  await page.getByRole('combobox',{name:'年份'}).click();await page.getByRole('option',{name:'2000',exact:true}).click();
  await page.getByRole('combobox',{name:'月份'}).click();await page.keyboard.press('Home');await page.keyboard.press('Enter');
  await button('2000-01-31').click();await expect(start).toHaveValue('2000-01-31');
