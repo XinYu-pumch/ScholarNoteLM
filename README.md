@@ -1,5 +1,7 @@
 # ScholarNoteLM
 
+> **0.7.0 平台进度** · macOS 源码配套 App 和独立 App 已完成构建。**Windows 版尚未同步至 0.7.0**，配套 EXE 与独立安装包均待更新。Windows 用户请继续使用 [Releases](https://github.com/XinYu-pumch/ScholarNoteLM/releases) 中与现有程序匹配的源码，避免将旧版 EXE 与最新 `main` 混用。
+
 本地优先的生物医学文献研究桌面应用：PubMed 检索 / Zotero 导入 → PDF 或摘要 → Marker 转 Markdown → 分块与 Embedding → 综述大纲、正文和文献问答。
 
 项目分为**源码版**和**独立 App 版**：GitHub 仓库保存源码（含两平台独立版打包脚本），GitHub Releases 提供 Windows/macOS 源码配套预编译程序；完整独立版和单独的 `models/` 通过网盘发布。用户可直接安装独立版，也可取得匹配源码、预编译程序和 models 后安装环境使用。上传位置、版本对应及发布顺序统一见 [上传与发布约定](docs/RELEASING.md)。
